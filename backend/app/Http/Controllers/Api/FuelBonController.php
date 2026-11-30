@@ -154,6 +154,7 @@ class FuelBonController extends Controller
         $tank = $this->tank($request, $request->input('fuel_tank_id'));
         $data = $this->validated($request, $tank);
         $this->ensureNewBon($tank, $data['bon_number'], $data['date']);
+        $data['vehicle_code'] = $this->knownVehicleCode($request, $data['vehicle_code']);
         $request->validate(
             ['attachments' => ['required', 'array', 'min:1']],
             ['attachments.required' => 'Ajoutez au moins une photo du bon comme preuve.', 'attachments.min' => 'Ajoutez au moins une photo du bon comme preuve.'],
@@ -161,6 +162,7 @@ class FuelBonController extends Controller
 
         $user = $request->user();
         $bon = DB::transaction(function () use ($request, $tank, $data, $user) {
+            $this->addUnknownVehicle($request, $tank, $data['vehicle_code']);
             $bon = FuelMovement::create($data + [
                 'fuel_tank_id' => $tank->id,
                 'site_id' => $tank->site_id,
@@ -187,9 +189,16 @@ class FuelBonController extends Controller
         $tank = $fuelMovement->tank;
         $data = $this->validated($request, $tank);
         $this->ensureNewBon($tank, $data['bon_number'], $data['date'], $fuelMovement->id);
+        // Only a CHANGED vehicle is checked: an older bon keeps its code as typed.
+        if ($data['vehicle_code'] !== $fuelMovement->vehicle_code) {
+            $data['vehicle_code'] = $this->knownVehicleCode($request, $data['vehicle_code']);
+        }
         $old = $fuelMovement->only(array_keys($data));
 
-        DB::transaction(function () use ($request, $fuelMovement, $data) {
+        DB::transaction(function () use ($request, $fuelMovement, $data, $tank) {
+            if ($data['vehicle_code'] !== $fuelMovement->vehicle_code) {
+                $this->addUnknownVehicle($request, $tank, $data['vehicle_code']);
+            }
             $fuelMovement->update($data);
             $this->storeFiles($request, $fuelMovement);
         });
@@ -243,6 +252,63 @@ class FuelBonController extends Controller
         $attachment->delete();
 
         return response()->noContent();
+    }
+
+    /**
+     * A code the fleet doesn't know may still be typed (user's rule,
+     * 2026-11-30: a vehicle not yet in Matériel refuels too), but only WITH
+     * its immatriculation, so it can be identified. Returns the pump code to
+     * store: a code typed as the code parc ("D66 ARR") becomes the vehicle's
+     * pump code. An immatriculation that already belongs to another vehicle
+     * is refused (it is that vehicle: pick it instead).
+     */
+    protected function knownVehicleCode(Request $request, string $code): string
+    {
+        $vehicle = $this->vehicleByCode($code);
+        if ($vehicle) {
+            return $vehicle->code;
+        }
+        $plate = $this->typedPlate($request);
+        abort_if($plate === null, 422, "Le véhicule {$code} n'est pas dans le matériel : tapez son immatriculation.");
+        abort_if(mb_strlen($plate) > 120, 422, "L'immatriculation est trop longue.");
+        $owner = FuelVehicle::with('site:id,name')
+            ->whereRaw("REPLACE(REPLACE(UPPER(matricule), '-', ''), ' ', '') = ?", [str_replace('-', '', $plate)])
+            ->first();
+        abort_if($owner !== null, 422, "L'immatriculation {$plate} est celle du véhicule ".($owner?->fleet_code ?? $owner?->code)
+            .($owner?->site ? " ({$owner->site->name})" : '').' : choisissez ce véhicule.');
+
+        return $code;
+    }
+
+    /** Adds the new vehicle to the citerne's site Matériel (code parc = code typed). */
+    protected function addUnknownVehicle(Request $request, FuelTank $tank, string $code): void
+    {
+        if ($this->vehicleByCode($code)) {
+            return;
+        }
+        $plate = $this->typedPlate($request);
+        $vehicle = FuelVehicle::create([
+            'code' => $code,
+            'fleet_code' => $code,
+            'matricule' => $plate,
+            'site_id' => $tank->site_id,
+            'notes' => 'Ajouté depuis un bon carburant par '.$request->user()->name.' le '.now()->format('d/m/Y'),
+        ]);
+        AuditLogger::log('materiel.created', "Matériel {$code} ({$plate}) ajouté depuis un bon carburant ({$tank->name})", $tank->site_id, $vehicle);
+    }
+
+    protected function vehicleByCode(string $code): ?FuelVehicle
+    {
+        return FuelVehicle::where('code', $code)->first()
+            ?? FuelVehicle::whereRaw('UPPER(TRIM(fleet_code)) = ?', [$code])->orderBy('id')->first();
+    }
+
+    /** "83639-a-55 " → "83639-A-55" (spaces removed, upper case). */
+    protected function typedPlate(Request $request): ?string
+    {
+        $plate = strtoupper(preg_replace('/\s+/u', '', (string) $request->input('vehicle_matricule')));
+
+        return $plate === '' || $plate === 'NULL' ? null : $plate;
     }
 
     protected function tank(Request $request, mixed $id): FuelTank
