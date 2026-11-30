@@ -781,6 +781,8 @@ function BonForm({
   });
 
   const code = form.vehicle_code.trim();
+  const codeKey = plateKey(form.vehicle_code);
+  const knownByCode = codeKey ? (vehicles.find((v) => plateKey(v.code) === codeKey || plateKey(parcOf(v)) === codeKey) ?? null) : null;
   const { data: last } = useQuery({
     queryKey: ['bons', 'last', tank.id, code, bon?.id],
     queryFn: () =>
@@ -789,7 +791,7 @@ function BonForm({
           params: { fuel_tank_id: tank.id, vehicle_code: code, except: bon?.id },
         })
         .then((r) => r.data || null),
-    enabled: code !== '',
+    enabled: code !== '' && (!!vehicle || !!knownByCode || outOfPark),
   });
 
   // Litres = série fin − série départ, as on the pump, until typed by hand.
@@ -865,19 +867,23 @@ function BonForm({
     [vehicles],
   );
 
-  // A code the matériel doesn't know may be typed, but only with its
-  // immatriculation (user's rule, 2026-11-30): the vehicle is then added to
-  // the citerne's site. An existing bon keeps its code as it was typed.
-  const codeKey = plateKey(form.vehicle_code);
-  const knownByCode = codeKey ? vehicles.find((v) => plateKey(v.code) === codeKey || plateKey(parcOf(v)) === codeKey) ?? null : null;
-  const needPlate = !vehicle && outOfPark && codeKey !== '' && !knownByCode && (!bon || form.vehicle_code.trim().toUpperCase() !== (bon.vehicle_code ?? '').toUpperCase());
-  const plateOwner = needPlate && plateKey(form.vehicle_matricule) ? (vehicles.find((v) => v.matricule && plateKey(v.matricule) === plateKey(form.vehicle_matricule)) ?? null) : null;
-
   const results = useMemo(() => {
     const q = plateKey(vehicleSearch);
     if (!q) return [];
     return vehicles.filter((v) => [parcOf(v), v.code, v.matricule ?? ''].some((s) => plateKey(s).includes(q))).slice(0, 8);
   }, [vehicleSearch, vehicles]);
+
+  // A code the matériel doesn't know may be typed, but only with its
+  // immatriculation (user's rule, 2026-11-30): the Immatriculation field shows
+  // up AT ONCE under the code when nothing matches — no extra button — and
+  // the vehicle is added to the citerne's site on save. An existing bon keeps
+  // its code as it was typed.
+  const newFromSearch = !vehicle && !outOfPark && codeKey !== '' && results.length === 0;
+  const needPlate =
+    !vehicle && codeKey !== '' && !knownByCode && (outOfPark || newFromSearch) && (!bon || code.toUpperCase() !== (bon.vehicle_code ?? '').toUpperCase());
+  // Typed text matching several vehicles but none exactly: one must be touched in the list.
+  const unpicked = !vehicle && !outOfPark && codeKey !== '' && !knownByCode && results.length > 0;
+  const plateOwner = needPlate && plateKey(form.vehicle_matricule) ? (vehicles.find((v) => v.matricule && plateKey(v.matricule) === plateKey(form.vehicle_matricule)) ?? null) : null;
 
   const addFiles = async (list: FileList | null) => {
     if (!list) return;
@@ -956,6 +962,7 @@ function BonForm({
   const proofCount = files.length + existing.length;
   const missing = [
     !form.vehicle_code.trim() && 'le véhicule',
+    unpicked && 'le véhicule (touchez-le dans la liste)',
     needPlate && !form.vehicle_matricule.trim() && "l'immatriculation du véhicule",
     !form.bon_number.trim() && 'le n° du bon',
     (quantity === null || !(quantity > 0)) && 'les litres',
@@ -969,6 +976,35 @@ function BonForm({
     // No network: the service worker keeps it and the mutation succeeds as "queued".
     save.mutate();
   };
+
+  const plateBlock = needPlate && (
+    <div className="space-y-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10">
+      <p className="text-base font-bold text-amber-900 dark:text-amber-200">
+        Nouveau véhicule « {code.toUpperCase()} »
+        <span className="block text-sm font-medium text-amber-800 dark:text-amber-300">Pas dans le matériel : tapez son immatriculation, puis continuez le bon.</span>
+      </p>
+      <Big label="Immatriculation (obligatoire)">
+        <input
+          className={clsx(bigInput, 'bg-white font-mono dark:bg-slate-900', !form.vehicle_matricule.trim() && 'ring-2 ring-amber-400')}
+          placeholder="Ex. 83639-A-55"
+          value={form.vehicle_matricule}
+          onChange={set('vehicle_matricule')}
+          autoCapitalize="characters"
+          autoComplete="off"
+        />
+      </Big>
+      {plateOwner && (
+        <button
+          type="button"
+          onClick={() => pickVehicle(plateOwner)}
+          className="w-full rounded-xl bg-white px-4 py-3 text-left text-sm font-semibold text-red-700 ring-1 ring-red-300 dark:bg-slate-900 dark:text-red-400 dark:ring-red-500/40"
+        >
+          Cette immatriculation est celle de {parcOf(plateOwner)} : touchez pour choisir {parcOf(plateOwner)}
+        </button>
+      )}
+      <p className="text-xs text-amber-800 dark:text-amber-300">Il sera ajouté au matériel de {tank.site.name}.</p>
+    </div>
+  );
 
   const sectionTitle = 'mb-2 text-sm font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500';
 
@@ -1033,32 +1069,14 @@ function BonForm({
                     {parcOf(knownByCode)} est dans le matériel ({knownByCode.matricule ?? '—'}) : touchez pour le choisir
                   </button>
                 )}
-                {needPlate && (
-                  <div className="space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10">
-                    <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
-                      Nouveau véhicule : il sera ajouté au matériel de {tank.site.name}. Tapez son immatriculation.
-                    </p>
-                    <Big label="Immatriculation (obligatoire)">
-                      <input
-                        className={clsx(bigInput, 'font-mono')}
-                        placeholder="Ex. 83639-A-55"
-                        value={form.vehicle_matricule}
-                        onChange={set('vehicle_matricule')}
-                        autoCapitalize="characters"
-                      />
-                    </Big>
-                    {plateOwner && (
-                      <button
-                        type="button"
-                        onClick={() => pickVehicle(plateOwner)}
-                        className="w-full rounded-xl bg-white px-4 py-3 text-left text-sm font-semibold text-red-700 ring-1 ring-red-300 dark:bg-slate-900 dark:text-red-400 dark:ring-red-500/40"
-                      >
-                        Cette immatriculation est celle de {parcOf(plateOwner)} : touchez pour choisir {parcOf(plateOwner)}
-                      </button>
-                    )}
-                  </div>
-                )}
-                <button type="button" onClick={() => setOutOfPark(false)} className="py-1 text-sm font-medium text-sky-600 dark:text-sky-400">
+                {plateBlock}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOutOfPark(false);
+                    setVehicleSearch(form.vehicle_code);
+                  }}
+                  className="py-1 text-sm font-medium text-sky-600 dark:text-sky-400">
                   ← Chercher dans le matériel
                 </button>
               </div>
@@ -1079,7 +1097,12 @@ function BonForm({
                     className={clsx(bigInput, 'pl-12 text-lg font-medium')}
                     placeholder={phone ? 'ou tapez le code : D265, E43…' : 'Tapez le code : D265, E43…'}
                     value={vehicleSearch}
-                    onChange={(e) => setVehicleSearch(e.target.value)}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setVehicleSearch(value);
+                      setForm((f) => ({ ...f, vehicle_code: value.trim().toUpperCase() }));
+                    }}
+                    autoComplete="off"
                     autoCapitalize="characters"
                   />
                 </div>
@@ -1094,21 +1117,15 @@ function BonForm({
                     ))}
                   </div>
                 )}
-                {vehicleSearch && results.length === 0 && (
-                  <p className="text-sm text-slate-500">
-                    Ce véhicule n'est pas dans le matériel.{' '}
-                    <button
-                      type="button"
-                      className="font-semibold text-sky-600 dark:text-sky-400"
-                      onClick={() => {
-                        setOutOfPark(true);
-                        setForm((f) => ({ ...f, vehicle_code: vehicleSearch.toUpperCase() }));
-                      }}
-                    >
-                      Ajouter « {vehicleSearch.toUpperCase()} » avec son immatriculation
+                {unpicked && (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    Touchez le véhicule dans la liste.{' '}
+                    <button type="button" className="font-semibold text-sky-600 dark:text-sky-400" onClick={() => setOutOfPark(true)}>
+                      « {code.toUpperCase()} » n'y est pas ? Nouveau véhicule
                     </button>
                   </p>
                 )}
+                {plateBlock}
               </div>
             )}
           </section>
