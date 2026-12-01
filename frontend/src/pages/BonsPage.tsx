@@ -677,8 +677,43 @@ function AttachmentsModal({ bon, onClose }: { bon: FuelBon; onClose: () => void 
 }
 
 /** Full screen on a phone, a centred panel on a computer; the save button always visible at the bottom. */
+/**
+ * The part of the screen really visible (above the phone's keyboard). The
+ * sheet follows it, so its "Enregistrer" button is never hidden behind the
+ * keyboard nor left off-screen once the keyboard closes (field bug 2026-12-01:
+ * "le bouton Enregistrer disparaît").
+ */
+function useVisibleBox() {
+  const read = () => {
+    const v = window.visualViewport;
+    return v ? { top: Math.max(0, v.offsetTop), height: v.height } : null;
+  };
+  const [box, setBox] = useState(read);
+  useEffect(() => {
+    const v = window.visualViewport;
+    if (!v) return;
+    const update = () => {
+      const next = read();
+      setBox(next);
+      // Keyboard closed: iOS may leave the page scrolled — put it back.
+      if (next && next.top === 0 && window.scrollY !== 0) window.scrollTo(0, 0);
+      // Keyboard opened: keep the field being typed in view.
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) setTimeout(() => el.scrollIntoView({ block: 'nearest' }), 50);
+    };
+    v.addEventListener('resize', update);
+    v.addEventListener('scroll', update);
+    return () => {
+      v.removeEventListener('resize', update);
+      v.removeEventListener('scroll', update);
+    };
+  }, []);
+  return box;
+}
+
 export function Sheet({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode }) {
   useBackClose(true, onClose);
+  const box = useVisibleBox();
   useEffect(() => {
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -687,16 +722,19 @@ export function Sheet({ title, onClose, children, footer }: { title: string; onC
     };
   }, []);
   return (
-    <div className="fixed inset-0 z-[65] flex justify-center bg-slate-900/50 sm:items-center sm:p-4">
-      <div className="flex h-full w-full flex-col bg-white shadow-xl dark:bg-slate-900 sm:h-auto sm:max-h-[92vh] sm:max-w-2xl sm:rounded-2xl">
+    <div
+      className="fixed inset-x-0 top-0 z-[65] flex justify-center bg-slate-900/50 sm:items-center sm:p-4"
+      style={box ? { top: box.top, height: box.height } : { bottom: 0 }}
+    >
+      <div className="flex h-full min-h-0 w-full flex-col bg-white shadow-xl dark:bg-slate-900 sm:h-auto sm:max-h-[92vh] sm:max-w-2xl sm:rounded-2xl">
         <div className="flex items-center gap-3 border-b border-slate-200 px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] dark:border-slate-800 sm:pt-3">
           <button onClick={onClose} className="-ml-1 rounded-lg p-2 text-slate-500 active:bg-slate-100 dark:active:bg-slate-800" aria-label="Fermer">
             <X size={22} />
           </button>
           <h2 className="flex-1 truncate text-lg font-bold text-slate-900 dark:text-slate-100">{title}</h2>
         </div>
-        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4">{children}</div>
-        <div className="border-t border-slate-200 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 dark:border-slate-800">{footer}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">{children}</div>
+        <div className="shrink-0 border-t border-slate-200 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 dark:border-slate-800">{footer}</div>
       </div>
     </div>
   );
@@ -980,7 +1018,10 @@ function BonForm({
     },
     onSuccess: ({ res }) => {
       // Offline: the "saved on the device" toast (api/client.ts) says it already.
-      if (!isQueuedOffline(res)) toast.success(bon ? 'Bon modifié' : 'Bon enregistré');
+      // A repeated n° never blocks: the server only warns (user's rule, 2026-12-01).
+      const warning = (res.data as { warning?: string | null } | undefined)?.warning;
+      if (warning) toast(warning, { icon: '⚠️', duration: 9000 });
+      else if (!isQueuedOffline(res)) toast.success(bon ? 'Bon modifié' : 'Bon enregistré');
       queryClient.invalidateQueries({ queryKey: ['bons'] });
       queryClient.invalidateQueries({ queryKey: ['fuel'] });
       onClose();
@@ -993,14 +1034,13 @@ function BonForm({
     !form.vehicle_code.trim() && 'le véhicule',
     unpicked && 'le véhicule (touchez-le dans la liste)',
     needPlate && !form.vehicle_matricule.trim() && "l'immatriculation du véhicule",
-    !form.bon_number.trim() && 'le n° du bon',
     (quantity === null || !(quantity > 0)) && 'les litres',
     proofCount === 0 && 'la photo du bon',
   ].filter(Boolean) as string[];
 
   const submit = () => {
     if (missing.length) return toast.error(`Il manque ${missing.join(', ')}.`);
-    if (plateOwner) return toast.error(`Cette immatriculation est celle de ${parcOf(plateOwner)} : choisissez ce véhicule.`);
+    // A plate that is another vehicle's never blocks: the server books the bon on that vehicle.
     if (litresMismatch || endBeforeStart) return toast.error('Les litres ne correspondent pas aux séries.');
     // No network: the service worker keeps it and the mutation succeeds as "queued".
     save.mutate();
@@ -1048,7 +1088,7 @@ function BonForm({
             disabled={save.isPending}
             className={clsx(
               'flex h-14 w-full items-center justify-center gap-2 rounded-xl text-lg font-bold text-white active:scale-[0.99]',
-              missing.length || plateOwner || litresMismatch || endBeforeStart ? 'bg-slate-400 dark:bg-slate-700' : 'bg-emerald-600 active:bg-emerald-700',
+              missing.length || litresMismatch || endBeforeStart ? 'bg-slate-400 dark:bg-slate-700' : 'bg-emerald-600 active:bg-emerald-700',
             )}
           >
             {save.isPending ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}

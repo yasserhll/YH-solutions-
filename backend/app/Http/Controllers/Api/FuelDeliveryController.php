@@ -123,7 +123,7 @@ class FuelDeliveryController extends Controller
     {
         $tank = $this->tank($request, $request->input('fuel_tank_id'));
         $data = $this->validated($request);
-        $this->ensureNew($tank, $data);
+        $warning = $this->duplicateWarning($tank, $data);
         // A proof is required: the BL photo (pompiste), or the BL / the invoice (responsable).
         $proof = $this->canSeePrices($request) ? 'required_without:invoice_attachments' : 'required';
         $request->validate(
@@ -149,7 +149,7 @@ class FuelDeliveryController extends Controller
 
         AuditLogger::log('livraison.created', "Livraison {$this->number($delivery->quantity)} L ({$delivery->supplier}, BL {$delivery->delivery_note}) le {$delivery->date->format('d/m/Y')} sur {$tank->name}", $tank->site_id, $delivery);
 
-        return response()->json($this->present($request, $delivery->fresh(['tank:id,name', 'site:id,name'])), 201);
+        return response()->json($this->present($request, $delivery->fresh(['tank:id,name', 'site:id,name'])) + ['warning' => $warning], 201);
     }
 
     /** POST (multipart): new photos can come with the correction. */
@@ -161,9 +161,7 @@ class FuelDeliveryController extends Controller
             $tank = $this->tank($request, $request->input('fuel_tank_id'));
             $data += ['fuel_tank_id' => $tank->id, 'site_id' => $tank->site_id, 'tank_label' => $tank->name];
         }
-        if ($delivery->tank) {
-            $this->ensureNew($delivery->tank, $data, $delivery->id);
-        }
+        $warning = $delivery->tank ? $this->duplicateWarning($delivery->tank, $data, $delivery->id) : null;
         $old = $delivery->only(array_keys($data));
 
         DB::transaction(function () use ($request, $delivery, $data) {
@@ -174,7 +172,7 @@ class FuelDeliveryController extends Controller
 
         AuditLogger::log('livraison.updated', "Livraison du {$delivery->date->format('d/m/Y')} ({$this->number($delivery->quantity)} L, {$delivery->supplier}) modifiée", $delivery->site_id, $delivery, $old, $data);
 
-        return response()->json($this->present($request, $delivery->fresh(['tank:id,name', 'site:id,name'])));
+        return response()->json($this->present($request, $delivery->fresh(['tank:id,name', 'site:id,name'])) + ['warning' => $warning]);
     }
 
     public function destroy(Request $request, FuelDelivery $delivery)
@@ -386,8 +384,12 @@ class FuelDeliveryController extends Controller
         }
     }
 
-    /** The same BL, or the same n° de commande, can't be typed twice on one citerne (±60 days: the numbers are reused). */
-    protected function ensureNew(FuelTank $tank, array $data, ?int $exceptId = null): void
+    /**
+     * The same BL, or the same n° de commande, on one citerne (±60 days: the
+     * numbers are reused) NEVER blocks the livraison any more (user's rule,
+     * 2026-12-01: online or offline it is always saved); only a warning.
+     */
+    protected function duplicateWarning(FuelTank $tank, array $data, ?int $exceptId = null): ?string
     {
         $day = Carbon::parse($data['date']);
         $near = FuelDelivery::where('fuel_tank_id', $tank->id)
@@ -401,8 +403,12 @@ class FuelDeliveryController extends Controller
                 continue;
             }
             $same = $near->first(fn ($d) => FuelDelivery::normalizeRef($d->{$field}) === $ref);
-            abort_if($same !== null, 422, "{$label} n° {$data[$field]} est déjà enregistré(e) sur {$tank->name} (le {$same?->date->format('d/m/Y')}, {$this->number((float) $same?->quantity)} L).");
+            if ($same !== null) {
+                return "Livraison enregistrée. Attention : {$label} n° {$data[$field]} existe aussi sur {$tank->name} (le {$same->date->format('d/m/Y')}, {$this->number((float) $same->quantity)} L) : vérifiez.";
+            }
         }
+
+        return null;
     }
 
     protected function validated(Request $request): array

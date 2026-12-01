@@ -1119,7 +1119,10 @@ function DeliveryForm({
     },
     onSuccess: ({ res }) => {
       // Offline: the "saved on the device" toast (api/client.ts) says it already.
-      if (!isQueuedOffline(res)) toast.success(delivery ? 'Livraison modifiée' : 'Livraison enregistrée');
+      // A repeated BL / commande never blocks: the server only warns (user's rule, 2026-12-01).
+      const warning = (res.data as { warning?: string | null } | undefined)?.warning;
+      if (warning) toast(warning, { icon: '⚠️', duration: 9000 });
+      else if (!isQueuedOffline(res)) toast.success(delivery ? 'Livraison modifiée' : 'Livraison enregistrée');
       queryClient.invalidateQueries({ queryKey: ['entrees'] });
       queryClient.invalidateQueries({ queryKey: ['fuel'] });
       onClose();

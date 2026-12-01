@@ -153,7 +153,7 @@ class FuelBonController extends Controller
     {
         $tank = $this->tank($request, $request->input('fuel_tank_id'));
         $data = $this->validated($request, $tank);
-        $this->ensureNewBon($tank, $data['bon_number'], $data['date']);
+        $warning = $this->duplicateBonWarning($tank, $data['bon_number'], $data['date']);
         $data['vehicle_code'] = $this->knownVehicleCode($request, $data['vehicle_code']);
         $request->validate(
             ['attachments' => ['required', 'array', 'min:1']],
@@ -179,7 +179,7 @@ class FuelBonController extends Controller
         $this->consumption->recalculate();
         AuditLogger::log('bon.created', "Bon n° {$bon->bon_number} : {$bon->vehicle_code}, {$this->litres($bon)} L le {$bon->date->format('d/m/Y')} ({$tank->name})", $tank->site_id, $bon);
 
-        return response()->json($this->present($bon), 201);
+        return response()->json($this->present($bon) + ['warning' => $warning], 201);
     }
 
     /** POST (multipart, so new photos can come with the correction). */
@@ -188,7 +188,7 @@ class FuelBonController extends Controller
         $this->ensureCanEdit($request, $fuelMovement);
         $tank = $fuelMovement->tank;
         $data = $this->validated($request, $tank);
-        $this->ensureNewBon($tank, $data['bon_number'], $data['date'], $fuelMovement->id);
+        $warning = $this->duplicateBonWarning($tank, $data['bon_number'], $data['date'], $fuelMovement->id);
         // Only a CHANGED vehicle is checked: an older bon keeps its code as typed.
         if ($data['vehicle_code'] !== $fuelMovement->vehicle_code) {
             $data['vehicle_code'] = $this->knownVehicleCode($request, $data['vehicle_code']);
@@ -206,7 +206,7 @@ class FuelBonController extends Controller
         $this->consumption->recalculate();
         AuditLogger::log('bon.updated', "Bon n° {$fuelMovement->bon_number} ({$fuelMovement->vehicle_code}) du {$fuelMovement->date->format('d/m/Y')} modifié ({$tank->name})", $tank->site_id, $fuelMovement, $old, $data);
 
-        return response()->json($this->present($fuelMovement->fresh()));
+        return response()->json($this->present($fuelMovement->fresh()) + ['warning' => $warning]);
     }
 
     public function destroy(Request $request, FuelMovement $fuelMovement)
@@ -268,25 +268,28 @@ class FuelBonController extends Controller
         if ($vehicle) {
             return $vehicle->code;
         }
+        // Never refuse a bon over its vehicle (user's rule, 2026-12-01: a bon is
+        // always saved, online or replayed offline). The form already asks the
+        // plate of an unknown code; here a plate that belongs to a vehicle
+        // simply means that vehicle, and a missing plate (phone's list out of
+        // date) keeps the code as typed without adding it to Matériel.
         $plate = $this->typedPlate($request);
-        abort_if($plate === null, 422, "Le véhicule {$code} n'est pas dans le matériel : tapez son immatriculation.");
-        abort_if(mb_strlen($plate) > 120, 422, "L'immatriculation est trop longue.");
-        $owner = FuelVehicle::with('site:id,name')
-            ->whereRaw("REPLACE(REPLACE(UPPER(matricule), '-', ''), ' ', '') = ?", [str_replace('-', '', $plate)])
-            ->first();
-        abort_if($owner !== null, 422, "L'immatriculation {$plate} est celle du véhicule ".($owner?->fleet_code ?? $owner?->code)
-            .($owner?->site ? " ({$owner->site->name})" : '').' : choisissez ce véhicule.');
+        if ($plate === null) {
+            return $code;
+        }
+        $owner = FuelVehicle::whereRaw("REPLACE(REPLACE(UPPER(matricule), '-', ''), ' ', '') = ?", [str_replace('-', '', $plate)])->first();
 
-        return $code;
+        return $owner?->code ?? $code;
     }
 
     /** Adds the new vehicle to the citerne's site Matériel (code parc = code typed). */
     protected function addUnknownVehicle(Request $request, FuelTank $tank, string $code): void
     {
-        if ($this->vehicleByCode($code)) {
+        $plate = $this->typedPlate($request);
+        if ($plate === null || $this->vehicleByCode($code)) {
             return;
         }
-        $plate = $this->typedPlate($request);
+        $plate = mb_substr($plate, 0, 120);
         $vehicle = FuelVehicle::create([
             'code' => $code,
             'fleet_code' => $code,
@@ -392,8 +395,17 @@ class FuelBonController extends Controller
      */
     public const BON_WINDOW_DAYS = 60;
 
-    protected function ensureNewBon(FuelTank $tank, string $number, string $date, ?int $exceptId = null): void
+    /**
+     * A n° already used on this citerne (±BON_WINDOW_DAYS) NEVER blocks the bon
+     * any more (user's rule, 2026-12-01: online or offline, a bon is always
+     * saved — a refusal arriving at the offline replay lost it). It is only
+     * reported back as a warning, shown to the pompiste.
+     */
+    protected function duplicateBonWarning(FuelTank $tank, ?string $number, string $date, ?int $exceptId = null): ?string
     {
+        if ($number === null || $number === '') {
+            return null;
+        }
         $normalized = FuelMovement::normalizeBon($number);
         $day = \Illuminate\Support\Carbon::parse($date);
         $existing = FuelMovement::where('fuel_tank_id', $tank->id)
@@ -404,16 +416,16 @@ class FuelBonController extends Controller
             ->whereRaw("TRIM(LEADING '0' FROM REPLACE(UPPER(bon_number), ' ', '')) = ?", [$normalized])
             ->first(['date', 'vehicle_code', 'origin']);
 
-        abort_if($existing !== null, 422, "Le bon n° {$number} est déjà enregistré sur {$tank->name} ("
-            .($existing?->vehicle_code ?? '-').' le '.$existing?->date->format('d/m/Y')
-            .($existing?->origin === 'import' ? ', fichier Excel' : '').').');
+        return $existing === null ? null : "Bon enregistré. Attention : le n° {$number} existe aussi sur {$tank->name} ("
+            .($existing->vehicle_code ?? '-').' le '.$existing->date->format('d/m/Y')
+            .($existing->origin === 'import' ? ', fichier Excel' : '').') : vérifiez le numéro.';
     }
 
     protected function validated(Request $request, FuelTank $tank): array
     {
         $request->merge([
             'vehicle_code' => FuelVehicle::normalizeCode($request->input('vehicle_code')),
-            'bon_number' => trim((string) $request->input('bon_number')),
+            'bon_number' => trim((string) $request->input('bon_number')) ?: null,
         ]);
         $nullable = fn ($v) => $v === '' || $v === 'null' ? null : $v;
         foreach (['time', 'company', 'odometer', 'serie_start', 'serie_end', 'driver_name', 'driver_cin', 'pompiste_name', 'remark'] as $key) {
@@ -423,7 +435,8 @@ class FuelBonController extends Controller
         }
 
         $data = $request->validate([
-            'bon_number' => ['required', 'string', 'max:60'],
+            // Never blocks a bon (user's rule, 2026-12-01): may be left empty.
+            'bon_number' => ['nullable', 'string', 'max:60'],
             'date' => ['required', 'date', 'before_or_equal:'.now()->addDay()->toDateString()],
             'time' => ['nullable', 'date_format:H:i'],
             'company' => ['nullable', 'string', 'max:120'],
