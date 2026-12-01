@@ -22,7 +22,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { addPending, newRequestKey, removePending, usePending, type PendingItem } from '../utils/offlinePending';
+import { newRequestKey, postOrKeep, removePending, saveKept, usePending, type PendingItem } from '../utils/offlinePending';
 import { api, apiErrorMessage, downloadFile, uploadErrorMessage, isQueuedOffline } from '../api/client';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
@@ -244,7 +244,9 @@ function PompisteView() {
   const deliveries = list?.data ?? [];
   // Unless the list already has it (sent meanwhile): same BL.
   const listedBl = new Set(deliveries.map((d) => (d.delivery_note ?? '').trim().toUpperCase()));
-  const pendingShown = pending.filter((p) => p.error || !p.bl_number || !listedBl.has(p.bl_number.trim().toUpperCase()));
+  const pendingShown = pending
+    .filter((p) => p.error || !p.bl_number || !listedBl.has(p.bl_number.trim().toUpperCase()))
+    .sort((a, b) => b.created_at - a.created_at);
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
@@ -275,15 +277,21 @@ function PompisteView() {
           Dernières livraisons
           {list && <span className="ml-2 text-sm font-normal text-slate-500 dark:text-slate-400">{list.totals.count} · {fmt(list.totals.litres)} L</span>}
         </h2>
-        {listLoading ? (
-          <LoadingState />
-        ) : deliveries.length === 0 && pendingShown.length === 0 ? (
-          <div className="rounded-2xl border-2 border-dashed border-slate-200 p-8 text-center text-slate-500 dark:border-slate-800 dark:text-slate-400">Aucune livraison saisie sur cette citerne.</div>
-        ) : (
+        {pendingShown.length > 0 && (
           <div className="grid gap-3">
-            {[...pendingShown].reverse().map((p) => (
+            {pendingShown.map((p) => (
               <PendingDeliveryCard key={p.key} item={p} />
             ))}
+          </div>
+        )}
+        {listLoading ? (
+          pendingShown.length === 0 && <LoadingState />
+        ) : deliveries.length === 0 ? (
+          pendingShown.length === 0 && (
+            <div className="rounded-2xl border-2 border-dashed border-slate-200 p-8 text-center text-slate-500 dark:border-slate-800 dark:text-slate-400">Aucune livraison saisie sur cette citerne.</div>
+          )
+        ) : (
+          <div className="grid gap-3">
             {deliveries.map((d) => (
               <DeliveryCard
                 key={d.id}
@@ -317,8 +325,18 @@ function PompisteView() {
 /** A livraison saved with no network: shown at once, sent by itself when the network is back. */
 function PendingDeliveryCard({ item }: { item: PendingItem }) {
   const failed = !!item.error;
+  const sent = !failed && !!item.sent_at;
   return (
-    <div className={clsx('rounded-2xl border-2 border-dashed p-4', failed ? 'border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10' : 'border-amber-300 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/10')}>
+    <div
+      className={clsx(
+        'rounded-2xl border-2 p-4',
+        failed
+          ? 'border-dashed border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10'
+          : sent
+            ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10'
+            : 'border-dashed border-amber-300 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/10',
+      )}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="font-bold text-slate-900 dark:text-slate-100">{item.supplier || 'Fournisseur'}</div>
@@ -341,9 +359,13 @@ function PendingDeliveryCard({ item }: { item: PendingItem }) {
             Retirer ce message
           </button>
         </div>
+      ) : sent ? (
+        <div className="mt-3 flex items-center gap-2 border-t border-emerald-200 pt-3 text-sm font-medium text-emerald-700 dark:border-emerald-500/30 dark:text-emerald-400">
+          <CheckCircle2 size={16} /> Envoyée au serveur
+        </div>
       ) : (
         <div className="mt-3 flex items-center gap-2 border-t border-amber-200 pt-3 text-sm font-medium text-amber-700 dark:border-amber-500/30 dark:text-amber-400">
-          <CloudOff size={16} /> En attente d’envoi — partira tout seul au retour du réseau
+          <CloudOff size={16} className="shrink-0" /> Enregistrée sur le téléphone — envoi automatique dès que le réseau revient
         </div>
       )}
     </div>
@@ -1075,25 +1097,25 @@ function DeliveryForm({
     // A fresh key per attempt; the same key identifies the livraison in the offline queue.
     mutationFn: async () => {
       const key = newRequestKey();
-      const res = await api.post(delivery ? `/entrees/${delivery.id}` : '/entrees', buildBody(), { headers: { 'X-Idempotency-Key': key } });
-      return { res, key };
+      if (delivery || !form.fuel_tank_id) return { res: await postOrKeep(delivery ? `/entrees/${delivery.id}` : '/entrees', buildBody, key) };
+      const res = await saveKept('/entrees', buildBody, {
+        key,
+        kind: 'livraison',
+        user_id: user?.id ?? null,
+        tank_id: Number(form.fuel_tank_id),
+        tank_name: tanks.find((t) => t.id === Number(form.fuel_tank_id))?.name ?? null,
+        created_at: Date.now(),
+        date: form.date,
+        time: form.time || null,
+        quantity: num(form.quantity),
+        supplier: supplierValue || null,
+        bl_number: form.delivery_note.trim() || null,
+      });
+      return { res };
     },
-    onSuccess: ({ res, key }) => {
+    onSuccess: ({ res }) => {
       // Offline: the "saved on the device" toast (api/client.ts) says it already.
       if (!isQueuedOffline(res)) toast.success(delivery ? 'Livraison modifiée' : 'Livraison enregistrée');
-      else if (!delivery && form.fuel_tank_id)
-        addPending({
-          key,
-          kind: 'livraison',
-          user_id: user?.id ?? null,
-          tank_id: Number(form.fuel_tank_id),
-          created_at: Date.now(),
-          date: form.date,
-          time: form.time || null,
-          quantity: num(form.quantity),
-          supplier: supplierValue || null,
-          bl_number: form.delivery_note.trim() || null,
-        });
       queryClient.invalidateQueries({ queryKey: ['entrees'] });
       queryClient.invalidateQueries({ queryKey: ['fuel'] });
       onClose();

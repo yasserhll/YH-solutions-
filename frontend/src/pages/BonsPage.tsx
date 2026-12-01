@@ -39,7 +39,7 @@ import { Modal } from '../components/ui/Modal';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState, LoadingState } from '../components/ui/States';
 import { QrScanner } from '../components/QrScanner';
-import { addPending, newRequestKey, nextNumber, removePending, usePending, type PendingItem } from '../utils/offlinePending';
+import { isWaiting, newRequestKey, nextNumber, postOrKeep, removePending, saveKept, usePending, type PendingItem } from '../utils/offlinePending';
 
 /*
  * "Bons carburant" — built for a pompiste with only a phone:
@@ -160,7 +160,7 @@ export default function BonsPage() {
 
   // Bons saved WITHOUT network, still waiting to be sent (utils/offlinePending).
   const pending = usePending('bon', tank?.id, user?.id);
-  const waiting = pending.filter((p) => !p.error).sort((a, b) => a.created_at - b.created_at);
+  const waiting = pending.filter(isWaiting).sort((a, b) => a.created_at - b.created_at);
   const waitingSig = JSON.stringify(waiting.map((p) => [p.key, p.serie_end, p.bon_number]));
   // The next bon starts after them: série fin of the last one, n° + 1.
   const effectiveTank = useMemo(() => {
@@ -268,9 +268,13 @@ export default function BonsPage() {
     );
 
   const bons = dayList?.data ?? [];
-  // Pending lines of the day, unless the list already has them (sent meanwhile).
+  // Bons saved on the device (waiting, just sent, or refused), whatever their
+  // date, until the list on screen holds them — always shown, even while the
+  // list is loading or unavailable offline.
   const listed = new Set(bons.map((b) => (b.bon_number ?? '').replace(/^0+/, '')));
-  const pendingToday = pending.filter((p) => p.date === day && !(p.bon_number && !p.error && listed.has(p.bon_number.replace(/^0+/, ''))));
+  const pendingShown = pending
+    .filter((p) => p.error || !(p.date === day && p.bon_number && listed.has(p.bon_number.replace(/^0+/, ''))))
+    .sort((a, b) => b.created_at - a.created_at);
 
   // Step 2 — scan or type, and today's bons of this citerne.
   return (
@@ -333,15 +337,21 @@ export default function BonsPage() {
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
           />
         </div>
-        {dayLoading ? (
-          <LoadingState />
-        ) : bons.length === 0 && pendingToday.length === 0 ? (
-          <div className="rounded-2xl border-2 border-dashed border-slate-200 p-8 text-center text-slate-500 dark:border-slate-800 dark:text-slate-400">Aucun bon pour ce jour.</div>
-        ) : (
+        {pendingShown.length > 0 && (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {[...pendingToday].reverse().map((p) => (
+            {pendingShown.map((p) => (
               <PendingBonCard key={p.key} item={p} />
             ))}
+          </div>
+        )}
+        {dayLoading ? (
+          pendingShown.length === 0 && <LoadingState />
+        ) : bons.length === 0 ? (
+          pendingShown.length === 0 && (
+            <div className="rounded-2xl border-2 border-dashed border-slate-200 p-8 text-center text-slate-500 dark:border-slate-800 dark:text-slate-400">Aucun bon pour ce jour.</div>
+          )
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {bons.map((b) => (
               <BonCard
                 key={b.id}
@@ -386,8 +396,18 @@ export default function BonsPage() {
 /** A bon saved with no network: shown at once, sent by itself when the network is back. */
 function PendingBonCard({ item }: { item: PendingItem }) {
   const failed = !!item.error;
+  const sent = !failed && !!item.sent_at;
   return (
-    <div className={clsx('rounded-2xl border-2 border-dashed p-4', failed ? 'border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10' : 'border-amber-300 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/10')}>
+    <div
+      className={clsx(
+        'rounded-2xl border-2 p-4',
+        failed
+          ? 'border-dashed border-red-300 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10'
+          : sent
+            ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10'
+            : 'border-dashed border-amber-300 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/10',
+      )}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -395,6 +415,7 @@ function PendingBonCard({ item }: { item: PendingItem }) {
             <span className="font-mono text-sm font-semibold text-red-600 dark:text-red-400">N° {item.bon_number || '—'}</span>
           </div>
           <div className="mt-1 truncate text-sm text-slate-500 dark:text-slate-400">
+            {item.date !== todayIso() && <>{fmtDate(item.date)} </>}
             {hhmm(item.time) || '—'} · {item.driver_name || 'conducteur non saisi'}
           </div>
         </div>
@@ -416,9 +437,13 @@ function PendingBonCard({ item }: { item: PendingItem }) {
             Retirer ce message
           </button>
         </div>
+      ) : sent ? (
+        <div className="mt-3 flex items-center gap-2 border-t border-emerald-200 pt-3 text-sm font-medium text-emerald-700 dark:border-emerald-500/30 dark:text-emerald-400">
+          <CheckCircle2 size={16} /> Envoyé au serveur
+        </div>
       ) : (
         <div className="mt-3 flex items-center gap-2 border-t border-amber-200 pt-3 text-sm font-medium text-amber-700 dark:border-amber-500/30 dark:text-amber-400">
-          <CloudOff size={16} /> En attente d’envoi — partira tout seul au retour du réseau
+          <CloudOff size={16} className="shrink-0" /> Enregistré sur le téléphone — envoi automatique dès que le réseau revient
         </div>
       )}
     </div>
@@ -930,28 +955,28 @@ function BonForm({
     // the same key identifies the bon in the offline queue.
     mutationFn: async () => {
       const key = newRequestKey();
-      const res = await api.post(bon ? `/bons/${bon.id}` : '/bons', buildBody(), { headers: { 'X-Idempotency-Key': key } });
-      return { res, key };
+      if (bon) return { res: await postOrKeep(`/bons/${bon.id}`, buildBody, key) };
+      const res = await saveKept('/bons', buildBody, {
+        key,
+        kind: 'bon',
+        user_id: user?.id ?? null,
+        tank_id: tank.id,
+        tank_name: tank.name,
+        created_at: Date.now(),
+        date: form.date,
+        time: form.time || null,
+        quantity: num(form.quantity),
+        bon_number: form.bon_number.trim() || null,
+        vehicle_code: (vehicle ? parcOf(vehicle) : form.vehicle_code.trim()) || null,
+        driver_name: form.driver_name.trim() || null,
+        serie_start: num(form.serie_start),
+        serie_end: num(form.serie_end),
+      });
+      return { res };
     },
-    onSuccess: ({ res, key }) => {
+    onSuccess: ({ res }) => {
       // Offline: the "saved on the device" toast (api/client.ts) says it already.
       if (!isQueuedOffline(res)) toast.success(bon ? 'Bon modifié' : 'Bon enregistré');
-      else if (!bon)
-        addPending({
-          key,
-          kind: 'bon',
-          user_id: user?.id ?? null,
-          tank_id: tank.id,
-          created_at: Date.now(),
-          date: form.date,
-          time: form.time || null,
-          quantity: num(form.quantity),
-          bon_number: form.bon_number.trim() || null,
-          vehicle_code: (vehicle ? parcOf(vehicle) : form.vehicle_code.trim()) || null,
-          driver_name: form.driver_name.trim() || null,
-          serie_start: num(form.serie_start),
-          serie_end: num(form.serie_end),
-        });
       queryClient.invalidateQueries({ queryKey: ['bons'] });
       queryClient.invalidateQueries({ queryKey: ['fuel'] });
       onClose();

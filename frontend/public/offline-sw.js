@@ -23,6 +23,11 @@
 const API_CACHE = 'api-get-v2';
 const DB_NAME = 'offline-queue';
 const STORE = 'requests';
+// The result of every replayed request (sent / refused), kept 8 days, so a
+// page opened AFTER the replay still learns what became of its line — the
+// "offline-sent" message only reaches pages that are open at that moment.
+const RESULTS = 'results';
+const RESULT_MAX_AGE_MS = 8 * 24 * 3600 * 1000;
 const SYNC_TAG = 'offline-queue';
 const GET_TIMEOUT_MS = 10000;
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000; // same as the server's idempotency keys
@@ -42,22 +47,26 @@ const NOT_QUEUED = [/^\/api\/login$/, /^\/api\/logout$/, /^\/api\/push\//, /\/im
 
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
-      const store = req.result.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
-      store.createIndex('key', 'key', { unique: true });
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) {
+        const store = db.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+        store.createIndex('key', 'key', { unique: true });
+      }
+      if (!db.objectStoreNames.contains(RESULTS)) db.createObjectStore(RESULTS, { keyPath: 'key' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-async function tx(mode, fn) {
+async function tx(mode, fn, storeName = STORE) {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const t = db.transaction(STORE, mode);
+    const t = db.transaction(storeName, mode);
     let result;
-    Promise.resolve(fn(t.objectStore(STORE))).then((r) => (result = r));
+    Promise.resolve(fn(t.objectStore(storeName))).then((r) => (result = r));
     t.oncomplete = () => {
       db.close();
       resolve(result);
@@ -74,12 +83,47 @@ const asPromise = (req) => new Promise((resolve, reject) => {
   req.onerror = () => reject(req.error);
 });
 
-/** Adds the request unless the same idempotency key is already queued. */
+/**
+ * Adds the request unless the same idempotency key is already queued. The add
+ * is made INSIDE the lookup's success callback (never after an await): older
+ * Safari closes the transaction before a promise continuation runs, which
+ * made the add throw and the bon look unsaved.
+ */
 function enqueue(entry) {
-  return tx('readwrite', async (store) => {
-    const existing = await asPromise(store.index('key').getKey(entry.key));
-    if (existing === undefined) store.add(entry);
-  });
+  return tx('readwrite', (store) => new Promise((resolve, reject) => {
+    const lookup = store.index('key').getKey(entry.key);
+    lookup.onsuccess = () => {
+      if (lookup.result !== undefined) return resolve();
+      const add = store.add(entry);
+      add.onsuccess = () => resolve();
+      add.onerror = () => reject(add.error);
+    };
+    lookup.onerror = () => reject(lookup.error);
+  }));
+}
+const saveResult = (result) =>
+  tx('readwrite', (store) => {
+    store.put(result);
+    // Forget results older than RESULT_MAX_AGE_MS.
+    const cursor = store.openCursor();
+    cursor.onsuccess = () => {
+      const c = cursor.result;
+      if (!c) return;
+      if (Date.now() - (c.value.at || 0) > RESULT_MAX_AGE_MS) c.delete();
+      c.continue();
+    };
+  }, RESULTS).catch(() => undefined);
+const allResults = () => tx('readonly', (store) => asPromise(store.getAll()), RESULTS).catch(() => []);
+
+/** Queues a write and asks for a Background Sync; used by fetch AND by a page's own hand-over. */
+async function queueWrite(entry) {
+  await enqueue(entry);
+  try {
+    await self.registration.sync.register(SYNC_TAG);
+  } catch {
+    /* no Background Sync (iOS, Firefox): the page asks for a flush instead */
+  }
+  broadcast({ type: 'offline-queue', count: await queueCount() });
 }
 const queueCount = () => tx('readonly', (store) => asPromise(store.count()));
 const firstEntry = () =>
@@ -238,21 +282,19 @@ async function sendOrQueue(request, path) {
   } catch (err) {
     if (!queueable) return Response.error();
 
-    await enqueue({
-      key,
-      url: request.url,
-      method: request.method,
-      headers: [...request.headers.entries()],
-      body,
-      createdAt: Date.now(),
-      attempts: 0,
-    });
     try {
-      await self.registration.sync.register(SYNC_TAG);
+      await queueWrite({
+        key,
+        url: request.url,
+        method: request.method,
+        headers: [...request.headers.entries()],
+        body,
+        createdAt: Date.now(),
+        attempts: 0,
+      });
     } catch {
-      /* no Background Sync (iOS, Firefox): the page asks for a flush instead */
+      return Response.error(); // could not keep it: the page must say so, never "saved"
     }
-    broadcast({ type: 'offline-queue', count: await queueCount() });
 
     return new Response(
       JSON.stringify({ queued: true, message: 'Enregistré sur l’appareil : envoi automatique au retour du réseau.' }),
@@ -329,8 +371,9 @@ async function replayAll() {
       }
     }
 
-    await removeEntry(entry.id);
     const message = response.ok ? null : await messageOf(response);
+    await saveResult({ key: entry.key, ok: response.ok, status: response.status, message, at: Date.now() });
+    await removeEntry(entry.id);
     if (response.ok) sent += 1;
     else failed.push({ method: entry.method, url: entry.url, status: response.status, message });
     // Per request, so a page can drop its "en attente d'envoi" line (or show why it was refused).
@@ -372,9 +415,19 @@ self.addEventListener('message', (event) => {
   if (type === 'clear-api-cache') event.waitUntil(caches.delete(API_CACHE));
   if (type === 'offline-queue-keys') {
     event.waitUntil(
-      queuedKeys()
-        .catch(() => null)
-        .then((keys) => event.source && event.source.postMessage({ type: 'offline-queue-keys', keys })),
+      Promise.all([queuedKeys().catch(() => null), allResults()]).then(
+        ([keys, results]) => event.source && event.source.postMessage({ type: 'offline-queue-keys', keys, results }),
+      ),
+    );
+  }
+  // A page whose request never reached this worker (not yet in control of the
+  // page, or the request failed before it) hands the bon over itself.
+  if (type === 'enqueue-request' && event.data.entry) {
+    const reply = event.ports && event.ports[0];
+    event.waitUntil(
+      queueWrite({ ...event.data.entry, createdAt: Date.now(), attempts: 0 })
+        .then(() => reply && reply.postMessage({ ok: true }))
+        .catch((e) => reply && reply.postMessage({ ok: false, message: String(e) })),
     );
   }
   if (type === 'offline-queue-status') {
