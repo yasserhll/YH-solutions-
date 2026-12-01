@@ -223,6 +223,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/citernes/detail/tanks', [FuelTankDetailController::class, 'tanks']);
         Route::get('/citernes/detail', [FuelTankDetailController::class, 'index']);
         Route::get('/citernes/detail/export', [FuelTankDetailController::class, 'export']);
+        Route::get('/citernes/detail/lines/{fuelMovement}/attachments', [FuelTankDetailController::class, 'attachments']);
+        Route::get('/citernes/detail/lines/{fuelMovement}/attachments/{source}/{id}', [FuelTankDetailController::class, 'attachment'])->whereIn('source', ['bon', 'livraison'])->whereNumber('id');
     });
 
     // Matériel session: each site's vehicles (QR code per vehicle), same table as Matriculation.

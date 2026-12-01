@@ -4,6 +4,9 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Concerns\InteractsWithSites;
 use App\Http\Controllers\Controller;
+use App\Models\FuelBonAttachment;
+use App\Models\FuelDeliveryAttachment;
+use App\Models\FuelMovement;
 use App\Models\FuelTank;
 use App\Models\Site;
 use App\Services\ExcelExportService;
@@ -11,6 +14,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 /**
@@ -77,8 +81,12 @@ class FuelTankDetailController extends Controller
     }
 
     /** One page of the citerne's lines: the sheet's order, or newest first with `order=desc`; `page=last` opens on the last page. */
+    /** A pompiste never counts / sees an invoice (it shows the price). */
+    protected bool $hidesInvoices = false;
+
     public function index(Request $request)
     {
+        $this->hidesInvoices = $request->user()->role === 'pompiste';
         $tank = $this->tank($request);
         $query = $this->linesQuery($request, $tank);
 
@@ -130,6 +138,47 @@ class FuelTankDetailController extends Controller
         return $excel->streamTankSheet('citerne-'.Str::slug($tank->name).$suffix.'.xlsx', $tank->name, $lines);
     }
 
+    /**
+     * The photos proving a line (on screen only, never in the Excel): a bon's
+     * proofs, or a livraison's BL photos (+ the invoice, never for a pompiste:
+     * it shows the price).
+     */
+    public function attachments(Request $request, FuelMovement $fuelMovement)
+    {
+        $this->ensureSiteAccess($request, $fuelMovement->site_id);
+
+        $bon = FuelBonAttachment::where('fuel_movement_id', $fuelMovement->id)->orderBy('id')->get()
+            ->map(fn ($a) => ['id' => $a->id, 'source' => 'bon', 'kind' => 'photo', 'original_name' => $a->original_name, 'mime' => $a->mime]);
+        $delivery = $this->deliveryFiles($request, $fuelMovement)->orderBy('id')->get()
+            ->map(fn ($a) => ['id' => $a->id, 'source' => 'livraison', 'kind' => $a->kind, 'original_name' => $a->original_name, 'mime' => $a->mime]);
+
+        return response()->json($bon->concat($delivery)->values());
+    }
+
+    public function attachment(Request $request, FuelMovement $fuelMovement, string $source, int $id)
+    {
+        $this->ensureSiteAccess($request, $fuelMovement->site_id);
+        $file = match ($source) {
+            'bon' => FuelBonAttachment::where('fuel_movement_id', $fuelMovement->id)->find($id),
+            'livraison' => $this->deliveryFiles($request, $fuelMovement)->find($id),
+            default => null,
+        };
+        abort_unless($file && Storage::disk('local')->exists($file->path), 404, 'Fichier introuvable.');
+
+        return response()->file(Storage::disk('local')->path($file->path), [
+            'Content-Type' => $file->mime,
+            'Content-Disposition' => 'inline; filename="'.addslashes($file->original_name).'"',
+        ]);
+    }
+
+    /** The files of the delivery behind this ENTREE line. */
+    protected function deliveryFiles(Request $request, FuelMovement $movement)
+    {
+        return FuelDeliveryAttachment::query()
+            ->whereIn('fuel_delivery_id', DB::table('fuel_deliveries')->where('fuel_movement_id', $movement->id)->select('id'))
+            ->when($request->user()->role === 'pompiste', fn ($q) => $q->where('kind', 'bl'));
+    }
+
     protected function tank(Request $request): FuelTank
     {
         $id = $request->query('fuel_tank_id');
@@ -174,7 +223,9 @@ class FuelTankDetailController extends Controller
             ->select('m.id', 'm.type', 'm.date', 'm.time', 'm.quantity', 'm.supplier', 'm.bon_number', 'm.vehicle_code',
                 'm.odometer', 'm.serie_start', 'm.serie_end', 'm.remark', 'm.origin', 'm.source_row')
             ->selectRaw('COALESCE(m.plate_label, v.matricule) as matricule')
-            ->selectRaw('(SELECT COUNT(*) FROM fuel_bon_attachments a WHERE a.fuel_movement_id = m.id) as attachments_count')
+            ->selectRaw('(SELECT COUNT(*) FROM fuel_bon_attachments a WHERE a.fuel_movement_id = m.id)
+                + (SELECT COUNT(*) FROM fuel_delivery_attachments da JOIN fuel_deliveries d ON d.id = da.fuel_delivery_id
+                   WHERE d.fuel_movement_id = m.id'.($this->hidesInvoices ? " AND da.kind = 'bl'" : '').') as attachments_count')
             ->orderBy('m.date', $dir)
             ->orderByRaw('m.serie_start IS NULL '.$dir)
             ->orderBy('m.serie_start', $dir)

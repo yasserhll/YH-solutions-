@@ -3,7 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import clsx from 'clsx';
-import { CalendarDays, ChevronLeft, ChevronRight, Container, Download, Gauge, Loader2, Paperclip, ReceiptText, Search, Truck, X } from 'lucide-react';
+import { CalendarDays, Camera, ChevronLeft, ChevronRight, Container, Download, FileText, Gauge, Loader2, Paperclip, ReceiptText, Search, Truck, X } from 'lucide-react';
+import { Modal } from '../components/ui/Modal';
 import { api, apiErrorMessage, downloadFile } from '../api/client';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useIsPhone } from '../hooks/useIsPhone';
@@ -244,6 +245,9 @@ export default function DetailCiternesPage() {
                     <th className={clsx(th, blue)} colSpan={7}>SORTIES</th>
                     <th className={clsx(th, blue)} rowSpan={2}>SERIE DEPART</th>
                     <th className={clsx(th, blue)} rowSpan={2}>SERIE FIN</th>
+                    <th className={clsx(th, 'bg-slate-50 dark:bg-slate-800/60')} rowSpan={2} title="Photos du bon / de la livraison (dans l'app seulement, pas dans l'Excel)">
+                      Photos
+                    </th>
                   </tr>
                   <tr>
                     <th className={clsx(th, blue)}>Date</th>
@@ -282,6 +286,7 @@ export default function DetailCiternesPage() {
                       <td className={clsx(td, 'max-w-[260px] truncate')} title={l.remark ?? undefined}>{l.remark}</td>
                       <td className={clsx(td, 'tabular-nums text-[#3A3838] dark:text-slate-300')}>{l.serie_start === null ? '' : n0.format(l.serie_start)}</td>
                       <td className={clsx(td, 'tabular-nums text-[#3A3838] dark:text-slate-300')}>{l.serie_end === null ? '' : n0.format(l.serie_end)}</td>
+                      <td className={clsx(td, 'py-0.5')}>{l.attachments_count > 0 && <PhotosButton line={l} compact />}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -597,6 +602,119 @@ function PhoneLine({ line: l, showDate }: { line: DetailLine; showDate: boolean 
         </div>
       )}
       {l.remark && <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">{l.remark}</p>}
+      {l.attachments_count > 0 && (
+        <div className="mt-2">
+          <PhotosButton line={l} />
+        </div>
+      )}
     </li>
+  );
+}
+
+interface LineAttachment {
+  id: number;
+  source: 'bon' | 'livraison';
+  kind: 'photo' | 'bl' | 'facture';
+  original_name: string;
+  mime: string;
+}
+
+/**
+ * The photos proving a line (bon / BL / facture), on screen only — the Excel
+ * export stays exactly the sheet, without them.
+ */
+function PhotosButton({ line: l, compact = false }: { line: DetailLine; compact?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const label = l.attachments_count === 1 ? '1 photo' : `${l.attachments_count} photos`;
+  return (
+    <>
+      {compact ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          title="Voir les photos"
+          className="inline-flex items-center gap-1 rounded-md bg-orange-50 px-1.5 py-0.5 text-[11px] font-semibold text-orange-700 ring-1 ring-inset ring-orange-200 hover:bg-orange-100 dark:bg-orange-500/15 dark:text-orange-300 dark:ring-orange-500/30 dark:hover:bg-orange-500/25"
+        >
+          <Camera size={12} /> {l.attachments_count}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border-2 border-orange-200 bg-orange-50 text-base font-semibold text-orange-700 active:bg-orange-100 dark:border-orange-500/30 dark:bg-orange-500/10 dark:text-orange-300"
+        >
+          <Camera size={18} /> Voir {l.attachments_count === 1 ? 'la photo' : `les ${l.attachments_count} photos`}
+        </button>
+      )}
+      {open && <PhotosModal line={l} label={label} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function PhotosModal({ line: l, label, onClose }: { line: DetailLine; label: string; onClose: () => void }) {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['citernes', 'detail', 'attachments', l.id],
+    queryFn: () => api.get<LineAttachment[]>(`/citernes/detail/lines/${l.id}/attachments`).then((r) => r.data),
+  });
+  const title = l.exit_qty !== null ? `Bon n° ${l.bon_number ?? '—'}${l.code ? ` · ${l.code}` : ''}` : `Livraison${l.supplier ? ` · ${l.supplier}` : ''}`;
+  const qty = l.exit_qty ?? l.entry_qty;
+  return (
+    <Modal open onClose={onClose} title={title} size="lg">
+      <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+        {fmtDate(l.date)}
+        {l.time ? ` ${l.time.slice(0, 5)}` : ''}
+        {qty !== null ? ` · ${nf.format(qty)} L` : ''} · {label} — touchez une photo pour l'ouvrir en grand.
+      </p>
+      {isLoading ? (
+        <LoadingState />
+      ) : isError ? (
+        <p className="text-sm text-red-600 dark:text-red-400">Impossible de charger les photos (pas de connexion ?).</p>
+      ) : !data?.length ? (
+        <p className="text-sm text-slate-500 dark:text-slate-400">Aucune photo.</p>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {data.map((a) => (
+            <LinePhoto key={`${a.source}-${a.id}`} lineId={l.id} attachment={a} />
+          ))}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/** One proof, fetched with the user's token (the files are never public). */
+function LinePhoto({ lineId, attachment: a }: { lineId: number; attachment: LineAttachment }) {
+  const { data: url, isLoading } = useQuery({
+    queryKey: ['citernes', 'detail', 'file', a.source, a.id],
+    queryFn: () =>
+      api.get<Blob>(`/citernes/detail/lines/${lineId}/attachments/${a.source}/${a.id}`, { responseType: 'blob' }).then((r) => URL.createObjectURL(r.data)),
+    staleTime: Infinity,
+  });
+  const isImage = a.mime.startsWith('image/');
+  const tag = a.kind === 'bl' ? 'Bon de livraison' : a.kind === 'facture' ? 'Facture' : 'Photo du bon';
+  return (
+    <figure className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
+      <a
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        onClick={(e) => !url && e.preventDefault()}
+        className="flex min-h-48 items-center justify-center"
+        title={a.original_name}
+      >
+        {isLoading ? (
+          <Loader2 size={22} className="animate-spin text-slate-400" />
+        ) : isImage && url ? (
+          <img src={url} alt={a.original_name} className="max-h-[70vh] w-full object-contain" />
+        ) : (
+          <span className="flex flex-col items-center gap-2 p-4 text-sm text-slate-600 dark:text-slate-300">
+            <FileText size={32} /> <span className="break-all text-center">{a.original_name}</span>
+          </span>
+        )}
+      </a>
+      <figcaption className="flex items-center gap-1 border-t border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300">
+        <Paperclip size={12} /> {tag}
+      </figcaption>
+    </figure>
   );
 }
