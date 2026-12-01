@@ -22,7 +22,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { newRequestKey, postOrKeep, removePending, saveKept, usePending, type PendingItem } from '../utils/offlinePending';
+import { forgetSent, newRequestKey, postOrKeep, removePending, sameNumber, saveKept, showSent, usePending, type PendingItem } from '../utils/offlinePending';
+import { useConnectivity } from '../components/ConnectionStatus';
 import { api, apiErrorMessage, downloadFile, uploadErrorMessage, isQueuedOffline } from '../api/client';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
@@ -186,7 +187,8 @@ function PompisteView() {
 
   const tank = tanks.find((t) => t.id === tankId) ?? (tanks.length === 1 ? tanks[0] : null);
   const listParams = { fuel_tank_id: tank?.id, per_page: 30 };
-  const { data: list, isLoading: listLoading } = useQuery({
+  const { online } = useConnectivity();
+  const { data: list, isLoading: listLoading, dataUpdatedAt: listFetchedAt } = useQuery({
     queryKey: ['entrees', 'list', listParams],
     queryFn: () => api.get<DeliveryPage>('/entrees', { params: listParams }).then((r) => r.data),
     enabled: !!tank,
@@ -196,7 +198,8 @@ function PompisteView() {
 
   const remove = useMutation({
     mutationFn: (d: FuelDelivery) => api.delete(`/entrees/${d.id}`),
-    onSuccess: () => {
+    onSuccess: (_res, d) => {
+      forgetSent((i) => i.kind === 'livraison' && i.tank_id === d.fuel_tank_id && sameNumber(i.bl_number, d.delivery_note));
       toast.success('Livraison supprimée');
       setDeleting(null);
       queryClient.invalidateQueries({ queryKey: ['entrees'] });
@@ -246,6 +249,7 @@ function PompisteView() {
   const listedBl = new Set(deliveries.map((d) => (d.delivery_note ?? '').trim().toUpperCase()));
   const pendingShown = pending
     .filter((p) => p.error || !p.bl_number || !listedBl.has(p.bl_number.trim().toUpperCase()))
+    .filter((p) => showSent(p, listFetchedAt, online))
     .sort((a, b) => b.created_at - a.created_at);
 
   return (

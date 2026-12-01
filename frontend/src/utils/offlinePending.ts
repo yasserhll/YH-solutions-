@@ -87,6 +87,30 @@ export function removePending(key: string) {
   if (items.some((i) => i.key === key)) save(items.filter((i) => i.key !== key));
 }
 
+/**
+ * The server copy was deleted (a bon / livraison removed from the list): its
+ * "Envoyé" / refused line on the phone goes too. A line still waiting is
+ * never touched — it is not on the server yet.
+ */
+export function forgetSent(match: (i: PendingItem) => boolean) {
+  const items = load();
+  const kept = items.filter((i) => isWaiting(i) || !match(i));
+  if (kept.length !== items.length) save(kept);
+}
+
+/** Same n°, leading zeros and spaces ignored ("0075951" = "75951"). */
+export const sameNumber = (a: string | null | undefined, b: string | null | undefined) => {
+  const n = (v: string | null | undefined) => (v ?? '').replace(/\s/g, '').replace(/^0+/, '').toUpperCase();
+  return n(a) !== '' && n(a) === n(b);
+};
+
+/**
+ * Should an "Envoyé" card still be shown? Only until the list on screen has
+ * been fetched from the server AFTER the send: from then on the list is the
+ * truth (it shows the bon itself, or nothing if it was deleted since).
+ */
+export const showSent = (i: PendingItem, listFetchedAt: number, online: boolean) => !i.sent_at || !online || listFetchedAt <= i.sent_at;
+
 function markFailed(key: string, message: string) {
   save(load().map((i) => (i.key === key ? { ...i, error: message, sent_at: null } : i)));
 }

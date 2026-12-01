@@ -39,7 +39,8 @@ import { Modal } from '../components/ui/Modal';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState, LoadingState } from '../components/ui/States';
 import { QrScanner } from '../components/QrScanner';
-import { isWaiting, newRequestKey, nextNumber, postOrKeep, removePending, saveKept, usePending, type PendingItem } from '../utils/offlinePending';
+import { forgetSent, isWaiting, newRequestKey, nextNumber, postOrKeep, removePending, sameNumber, saveKept, showSent, usePending, type PendingItem } from '../utils/offlinePending';
+import { useConnectivity } from '../components/ConnectionStatus';
 
 /*
  * "Bons carburant" — built for a pompiste with only a phone:
@@ -194,7 +195,8 @@ export default function BonsPage() {
   });
 
   const dayParams = { fuel_tank_id: tank?.id, date_from: day, date_to: day, per_page: 200 };
-  const { data: dayList, isLoading: dayLoading } = useQuery({
+  const { online } = useConnectivity();
+  const { data: dayList, isLoading: dayLoading, dataUpdatedAt: dayFetchedAt } = useQuery({
     queryKey: ['bons', 'list', dayParams],
     queryFn: () => api.get<FuelBonPage>('/bons', { params: dayParams }).then((r) => r.data),
     enabled: !!tank && !choosing,
@@ -202,7 +204,8 @@ export default function BonsPage() {
 
   const remove = useMutation({
     mutationFn: (bon: FuelBon) => api.delete(`/bons/${bon.id}`),
-    onSuccess: () => {
+    onSuccess: (_res, bon) => {
+      forgetSent((i) => i.kind === 'bon' && i.tank_id === tank?.id && sameNumber(i.bon_number, bon.bon_number));
       toast.success('Bon supprimé');
       setDeleting(null);
       queryClient.invalidateQueries({ queryKey: ['bons'] });
@@ -274,6 +277,7 @@ export default function BonsPage() {
   const listed = new Set(bons.map((b) => (b.bon_number ?? '').replace(/^0+/, '')));
   const pendingShown = pending
     .filter((p) => p.error || !(p.date === day && p.bon_number && listed.has(p.bon_number.replace(/^0+/, ''))))
+    .filter((p) => showSent(p, dayFetchedAt, online))
     .sort((a, b) => b.created_at - a.created_at);
 
   // Step 2 — scan or type, and today's bons of this citerne.
