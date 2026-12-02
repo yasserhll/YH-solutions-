@@ -62,6 +62,17 @@ trait InteractsWithSites
     }
 
     /**
+     * A citerne is reachable from ANY of its sites (a citerne shared by
+     * Louta and Jet is open to both — see FuelTank).
+     */
+    protected function ensureTankAccess(Request $request, \App\Models\FuelTank $tank): void
+    {
+        if (! $tank->accessibleBy($this->currentUser($request))) {
+            throw new HttpException(403, "Vous n'avez pas accès à cette citerne.");
+        }
+    }
+
+    /**
      * Applies the site filter to a query: restricted to every site assigned
      * to a responsable (aggregated, not just one), with an optional
      * `?site_id=` narrowing it further to one of those sites; a superadmin's

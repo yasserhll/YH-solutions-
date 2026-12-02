@@ -48,7 +48,7 @@ class FuelInventoryImportService
         $reader = new XlsxStreamReader($path);
         $sites = $this->siteKeys();
         $allowed = $user->isSuperAdmin() ? null : array_flip($user->assignedSiteIds());
-        $tanks = FuelTank::get(['id', 'site_id', 'name']);
+        $tanks = FuelTank::with('sharedSites:id')->get(['id', 'site_id', 'name']);
 
         $result = ['lines' => 0, 'created' => 0, 'updated' => 0, 'matched_app' => 0, 'unchanged' => 0, 'not_in_app' => [], 'other_sites' => [], 'sheets' => []];
         $found = false;
@@ -331,7 +331,8 @@ class FuelInventoryImportService
     /** "BOUCHANE 1" → the site's citerne numbered 1 ("BO 1", "Citerne LOUTA 1"); never a mobile (plate) citerne. */
     protected function fixedTank(?string $label, int $siteId, $tanks): ?int
     {
-        $own = $tanks->where('site_id', $siteId)->reject(fn ($t) => $this->isPlate($t->name));
+        // A shared citerne belongs to each of its sites.
+        $own = $tanks->filter(fn ($t) => in_array($siteId, $t->siteIds(), true))->reject(fn ($t) => $this->isPlate($t->name));
         preg_match('/(\d+)\s*$/', (string) $label, $m);
         if (! isset($m[1])) {
             return $own->count() === 1 ? $own->first()->id : null;

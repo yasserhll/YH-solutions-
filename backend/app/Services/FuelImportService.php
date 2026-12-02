@@ -55,7 +55,8 @@ class FuelImportService
 
         DB::transaction(function () use ($parsed, $filename, $siteId, $userId, $knownCodes, &$summaries) {
             foreach ($parsed as $name => $result) {
-                $tank = FuelTank::firstOrCreate(['site_id' => $siteId, 'name' => $name]);
+                // The same name on another site IS the same citerne: it becomes shared, never a copy.
+                $tank = FuelTank::forSite($siteId, $name);
                 $previousCount = $tank->movements()->where('origin', 'import')->count();
                 $tank->movements()->where('origin', 'import')->delete();
 
@@ -104,7 +105,15 @@ class FuelImportService
                         return true;
                     }));
                 }
-                $rows = array_map(fn ($row) => $row + ['fuel_tank_id' => $tank->id, 'site_id' => $siteId], $source);
+                // A shared citerne: each SORTIE counts for its vehicle's site (FuelTank::lineSite).
+                $tankSites = $tank->siteIds();
+                $vehicleSites = count($tankSites) > 1 ? DB::table('fuel_vehicles')->whereIn('site_id', $tankSites)->pluck('site_id', 'code')->all() : [];
+                $rows = array_map(fn ($row) => $row + [
+                    'fuel_tank_id' => $tank->id,
+                    'site_id' => count($tankSites) > 1
+                        ? ($row['type'] === 'exit' && isset($vehicleSites[$row['vehicle_code'] ?? '']) ? (int) $vehicleSites[$row['vehicle_code']] : (int) $tank->site_id)
+                        : $siteId,
+                ], $source);
                 foreach (array_chunk($rows, 1000) as $chunk) {
                     DB::table('fuel_movements')->insert($chunk);
                 }

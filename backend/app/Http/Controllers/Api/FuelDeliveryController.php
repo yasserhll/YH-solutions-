@@ -45,7 +45,7 @@ class FuelDeliveryController extends Controller
     public function tanks(Request $request)
     {
         $sites = $this->scopeToSite(Site::query()->select('id'), $request, 'id');
-        $tanks = FuelTank::with('site:id,name')->whereIn('site_id', $sites)->orderBy('site_id')->orderBy('name')->get();
+        $tanks = FuelTank::with('site:id,name')->forSites($sites)->orderBy('site_id')->orderBy('name')->get();
         $last = FuelDelivery::whereIn('fuel_tank_id', $tanks->pluck('id'))
             ->groupBy('fuel_tank_id')->get(['fuel_tank_id', DB::raw('MAX(date) as last_date'), DB::raw('COUNT(*) as deliveries')])
             ->keyBy('fuel_tank_id');
@@ -58,7 +58,7 @@ class FuelDeliveryController extends Controller
             'tanks' => $tanks->map(fn (FuelTank $t) => [
                 'id' => $t->id,
                 'name' => $t->name,
-                'site' => $t->site,
+                'site' => $t->siteInfo(),
                 'last_date' => $last[$t->id]->last_date ?? null,
                 'deliveries' => (int) ($last[$t->id]->deliveries ?? 0),
             ]),
@@ -134,7 +134,7 @@ class FuelDeliveryController extends Controller
         $user = $request->user();
         $delivery = DB::transaction(function () use ($request, $tank, $data, $user) {
             $delivery = FuelDelivery::create($data + [
-                'site_id' => $tank->site_id,
+                'site_id' => $tank->siteForUser($user), // a shared citerne: the site of whoever typed it
                 'fuel_tank_id' => $tank->id,
                 'tank_label' => $tank->name,
                 'kind' => 'fixe',
@@ -147,7 +147,7 @@ class FuelDeliveryController extends Controller
             return $delivery;
         });
 
-        AuditLogger::log('livraison.created', "Livraison {$this->number($delivery->quantity)} L ({$delivery->supplier}, BL {$delivery->delivery_note}) le {$delivery->date->format('d/m/Y')} sur {$tank->name}", $tank->site_id, $delivery);
+        AuditLogger::log('livraison.created', "Livraison {$this->number($delivery->quantity)} L ({$delivery->supplier}, BL {$delivery->delivery_note}) le {$delivery->date->format('d/m/Y')} sur {$tank->name}", $delivery->site_id, $delivery);
 
         return response()->json($this->present($request, $delivery->fresh(['tank:id,name', 'site:id,name'])) + ['warning' => $warning], 201);
     }
@@ -159,7 +159,7 @@ class FuelDeliveryController extends Controller
         $data = $this->validated($request);
         if ($delivery->origin === 'app' && $request->filled('fuel_tank_id') && (int) $request->input('fuel_tank_id') !== $delivery->fuel_tank_id) {
             $tank = $this->tank($request, $request->input('fuel_tank_id'));
-            $data += ['fuel_tank_id' => $tank->id, 'site_id' => $tank->site_id, 'tank_label' => $tank->name];
+            $data += ['fuel_tank_id' => $tank->id, 'site_id' => $tank->siteForUser($request->user()), 'tank_label' => $tank->name];
         }
         $warning = $delivery->tank ? $this->duplicateWarning($delivery->tank, $data, $delivery->id) : null;
         $old = $delivery->only(array_keys($data));
@@ -194,7 +194,7 @@ class FuelDeliveryController extends Controller
 
     public function attachments(Request $request, FuelDelivery $delivery)
     {
-        $this->ensureSiteAccess($request, $delivery->site_id);
+        $this->ensureDeliveryAccess($request, $delivery);
 
         // The invoice shows the price: never to a pompiste.
         return response()->json($delivery->attachments()
@@ -204,7 +204,7 @@ class FuelDeliveryController extends Controller
 
     public function attachment(Request $request, FuelDelivery $delivery, FuelDeliveryAttachment $attachment)
     {
-        $this->ensureSiteAccess($request, $delivery->site_id);
+        $this->ensureDeliveryAccess($request, $delivery);
         abort_if($attachment->fuel_delivery_id !== $delivery->id, 404);
         abort_if($attachment->kind === 'facture' && ! $this->canSeePrices($request), 403, 'Les factures sont réservées aux responsables.');
         abort_unless(Storage::disk('local')->exists($attachment->path), 404, 'Fichier introuvable.');
@@ -300,10 +300,16 @@ class FuelDeliveryController extends Controller
 
     protected function filtered(Request $request): Builder
     {
-        $query = $this->scopeToSite(FuelDelivery::query(), $request);
+        // One citerne asked: all its deliveries, whichever of its sites (a shared
+        // citerne is open to every site using it); else the user's sites.
+        if ($tankId = $request->query('fuel_tank_id')) {
+            $this->ensureTankAccess($request, FuelTank::findOrFail($tankId));
+            $query = FuelDelivery::query()->where('fuel_tank_id', $tankId);
+        } else {
+            $query = $this->scopeToSite(FuelDelivery::query(), $request);
+        }
 
         return $query
-            ->when($request->query('fuel_tank_id'), fn ($q, $id) => $q->where('fuel_tank_id', $id))
             ->when($request->query('date_from'), fn ($q, $d) => $q->where('date', '>=', $d))
             ->when($request->query('date_to'), fn ($q, $d) => $q->where('date', '<=', $d))
             ->when($request->query('supplier'), fn ($q, $s) => $q->where('supplier', $s))
@@ -369,15 +375,21 @@ class FuelDeliveryController extends Controller
     {
         abort_if(! $id, 422, 'Choisissez la citerne qui reçoit le gasoil.');
         $tank = FuelTank::findOrFail($id);
-        $this->ensureSiteAccess($request, $tank->site_id);
+        $this->ensureTankAccess($request, $tank);
 
         return $tank;
+    }
+
+    /** A delivery into a citerne is open to every site of that citerne (shared citernes). */
+    protected function ensureDeliveryAccess(Request $request, FuelDelivery $delivery): void
+    {
+        $delivery->tank ? $this->ensureTankAccess($request, $delivery->tank) : $this->ensureSiteAccess($request, $delivery->site_id);
     }
 
     /** A pompiste corrects only the deliveries it typed; a responsable / SuperAdmin any of its sites (prices included). */
     protected function ensureCanEdit(Request $request, FuelDelivery $delivery): void
     {
-        $this->ensureSiteAccess($request, $delivery->site_id);
+        $this->ensureDeliveryAccess($request, $delivery);
         $user = $request->user();
         if ($user->role === 'pompiste') {
             abort_if($delivery->origin !== 'app' || $delivery->created_by !== $user->id, 403, 'Vous ne pouvez modifier que les livraisons que vous avez saisies.');

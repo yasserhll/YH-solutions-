@@ -30,9 +30,10 @@ class FuelTankController extends Controller
         // so this list must too, or a citerne whose own site_id disagrees with
         // its lines (seen on a server) shows in the Global but vanishes here.
         $sites = $this->scopeToSite(Site::query()->select('id'), $request, 'id');
-        $tanks = FuelTank::with(['site:id,name', 'importer:id,name'])
-            ->where(fn ($q) => $q->whereIn('site_id', $sites)
-                ->orWhereIn('id', DB::table('fuel_movements')->select('fuel_tank_id')->whereIn('site_id', clone $sites)->distinct()))
+        $siteIds = (clone $sites)->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $tanks = FuelTank::with(['site:id,name', 'importer:id,name', 'sharedSites:id,name'])
+            ->where(fn ($q) => $q->forSites($siteIds)
+                ->orWhereIn('id', DB::table('fuel_movements')->select('fuel_tank_id')->whereIn('site_id', $siteIds)->distinct()))
             ->orderBy('name')
             ->get();
         $ids = $tanks->pluck('id');
@@ -86,10 +87,11 @@ class FuelTankController extends Controller
             return [
                 'id' => $tank->id,
                 'name' => $tank->name,
-                'site' => $tank->site ?? ['id' => (int) $tank->site_id, 'name' => 'Site inconnu'],
+                // A shared citerne reads "Louta + Jet".
+                'site' => $tank->siteInfo(),
                 // Sites the citerne's lines are attached to, when that differs
                 // from the citerne's own site (fix: php artisan consommation:diagnostic --reparer-sites).
-                'line_sites' => $lineSites->count() === 1 && (int) $lineSites->first()->site_id === (int) $tank->site_id ? [] : $lineSites->map(fn ($r) => ['id' => (int) $r->site_id, 'name' => $r->name ?? 'Site inconnu', 'rows' => (int) $r->n])->values(),
+                'line_sites' => $lineSites->every(fn ($r) => in_array((int) $r->site_id, $tank->siteIds(), true)) ? [] : $lineSites->map(fn ($r) => ['id' => (int) $r->site_id, 'name' => $r->name ?? 'Site inconnu', 'rows' => (int) $r->n])->values(),
                 'last_import_file' => $tank->last_import_file,
                 'last_imported_at' => $tank->last_imported_at,
                 'last_imported_by' => $tank->importer?->name,
@@ -123,7 +125,10 @@ class FuelTankController extends Controller
 
     public function destroy(Request $request, FuelTank $fuelTank, FuelConsumptionService $consumption)
     {
-        $this->ensureSiteAccess($request, $fuelTank->site_id);
+        // A shared citerne is deleted only by someone who has ALL its sites.
+        foreach ($fuelTank->siteIds() as $siteId) {
+            $this->ensureSiteAccess($request, $siteId);
+        }
         $fuelTank->delete();
         $consumption->recalculate();
         AuditLogger::log('fuel.tank_deleted', "Citerne {$fuelTank->name} supprimée", $fuelTank->site_id, $fuelTank);

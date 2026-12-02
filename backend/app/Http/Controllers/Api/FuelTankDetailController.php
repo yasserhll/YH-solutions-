@@ -36,7 +36,7 @@ class FuelTankDetailController extends Controller
     public function tanks(Request $request)
     {
         $sites = $this->scopeToSite(Site::query()->select('id'), $request, 'id');
-        $tanks = FuelTank::with('site:id,name')->whereIn('site_id', $sites)
+        $tanks = FuelTank::with('site:id,name')->forSites($sites)
             ->orderBy('site_id')->orderBy('name')->get();
 
         $stats = DB::table('fuel_movements')
@@ -67,7 +67,8 @@ class FuelTankDetailController extends Controller
             return [
                 'id' => $tank->id,
                 'name' => $tank->name,
-                'site' => $tank->site,
+                // A shared citerne shows once, as "Louta + Jet".
+                'site' => $tank->siteInfo(),
                 'litres_in' => round((float) ($s->litres_in ?? 0), 2),
                 'litres_out' => round((float) ($s->litres_out ?? 0), 2),
                 'entries' => (int) ($s->entries ?? 0),
@@ -145,7 +146,7 @@ class FuelTankDetailController extends Controller
      */
     public function attachments(Request $request, FuelMovement $fuelMovement)
     {
-        $this->ensureSiteAccess($request, $fuelMovement->site_id);
+        $fuelMovement->tank ? $this->ensureTankAccess($request, $fuelMovement->tank) : $this->ensureSiteAccess($request, $fuelMovement->site_id);
 
         $bon = FuelBonAttachment::where('fuel_movement_id', $fuelMovement->id)->orderBy('id')->get()
             ->map(fn ($a) => ['id' => $a->id, 'source' => 'bon', 'kind' => 'photo', 'original_name' => $a->original_name, 'mime' => $a->mime]);
@@ -157,7 +158,7 @@ class FuelTankDetailController extends Controller
 
     public function attachment(Request $request, FuelMovement $fuelMovement, string $source, int $id)
     {
-        $this->ensureSiteAccess($request, $fuelMovement->site_id);
+        $fuelMovement->tank ? $this->ensureTankAccess($request, $fuelMovement->tank) : $this->ensureSiteAccess($request, $fuelMovement->site_id);
         $file = match ($source) {
             'bon' => FuelBonAttachment::where('fuel_movement_id', $fuelMovement->id)->find($id),
             'livraison' => $this->deliveryFiles($request, $fuelMovement)->find($id),
@@ -184,7 +185,7 @@ class FuelTankDetailController extends Controller
         $id = $request->query('fuel_tank_id');
         abort_if(! $id, 422, 'Choisissez une citerne.');
         $tank = FuelTank::findOrFail($id);
-        $this->ensureSiteAccess($request, $tank->site_id);
+        $this->ensureTankAccess($request, $tank);
 
         return $tank;
     }

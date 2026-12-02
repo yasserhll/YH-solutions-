@@ -1071,7 +1071,7 @@ function BonForm({
           Cette immatriculation est celle de {parcOf(plateOwner)} : touchez pour choisir {parcOf(plateOwner)}
         </button>
       )}
-      <p className="text-xs text-amber-800 dark:text-amber-300">Il sera ajouté au matériel de {tank.site.name}.</p>
+      <p className="text-xs text-amber-800 dark:text-amber-300">Il sera ajouté au matériel de {tank.site.name.includes(' + ') ? 'votre site' : tank.site.name}.</p>
     </div>
   );
 

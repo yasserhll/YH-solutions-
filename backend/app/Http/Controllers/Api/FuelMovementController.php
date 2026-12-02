@@ -34,16 +34,17 @@ class FuelMovementController extends Controller
     {
         $data = $this->validated($request);
         $tank = FuelTank::findOrFail($request->input('fuel_tank_id'));
-        $this->ensureSiteAccess($request, $tank->site_id);
+        $this->ensureTankAccess($request, $tank);
 
         $movement = FuelMovement::create($data + [
             'fuel_tank_id' => $tank->id,
-            'site_id' => $tank->site_id,
+            // A shared citerne: the line counts for the vehicle's site.
+            'site_id' => $tank->lineSite($data['vehicle_code'] ?? null),
             'type' => 'exit',
             'origin' => 'manual',
         ]);
         $this->consumption->recalculate();
-        AuditLogger::log('fuel.movement_created', "Sortie ajoutée à la main : {$movement->vehicle_code}, {$movement->quantity} L le {$movement->date->format('d/m/Y')} ({$tank->name})", $tank->site_id, $movement);
+        AuditLogger::log('fuel.movement_created', "Sortie ajoutée à la main : {$movement->vehicle_code}, {$movement->quantity} L le {$movement->date->format('d/m/Y')} ({$tank->name})", $movement->site_id, $movement);
 
         return response()->json($movement, 201);
     }
@@ -58,8 +59,9 @@ class FuelMovementController extends Controller
             if ($fuelMovement->origin !== 'import') {
                 // A hand-added row can also move to another citerne of the same site.
                 $tank = FuelTank::findOrFail($request->input('fuel_tank_id', $fuelMovement->fuel_tank_id));
-                abort_if($tank->site_id !== $fuelMovement->site_id, 422, 'La citerne doit appartenir au même site.');
-                $fuelMovement->update($data + ['fuel_tank_id' => $tank->id]);
+                $this->ensureTankAccess($request, $tank);
+                $site = $tank->lineSite($data['vehicle_code'] ?? $fuelMovement->vehicle_code);
+                $fuelMovement->update($data + ['fuel_tank_id' => $tank->id, 'site_id' => $site]);
 
                 return;
             }
@@ -93,7 +95,7 @@ class FuelMovementController extends Controller
 
     protected function ensureEditable(Request $request, FuelMovement $movement): void
     {
-        $this->ensureSiteAccess($request, $movement->site_id);
+        $movement->tank ? $this->ensureTankAccess($request, $movement->tank) : $this->ensureSiteAccess($request, $movement->site_id);
         abort_if($movement->type !== 'exit', 422, 'Seules les sorties du Global peuvent être modifiées ici.');
     }
 

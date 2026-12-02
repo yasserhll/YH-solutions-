@@ -38,7 +38,7 @@ class FuelBonController extends Controller
     public function tanks(Request $request)
     {
         $sites = $this->scopeToSite(Site::query()->select('id'), $request, 'id');
-        $tanks = FuelTank::with('site:id,name')->whereIn('site_id', $sites)->orderBy('name')->get();
+        $tanks = FuelTank::with(['site:id,name', 'sharedSites:id,name'])->forSites($sites)->orderBy('name')->get();
         $today = now()->toDateString();
 
         $stats = DB::table('fuel_movements')
@@ -56,7 +56,8 @@ class FuelBonController extends Controller
         return response()->json($tanks->map(fn (FuelTank $tank) => [
             'id' => $tank->id,
             'name' => $tank->name,
-            'site' => $tank->site,
+            'site' => $tank->siteInfo(),
+            'shared_sites' => $tank->sharedSites->map(fn ($s) => ['id' => $s->id, 'name' => $s->name])->values(),
             'last_serie' => $this->lastSerie($tank->id),
             ...$this->nextBon($tank->id),
             'bons' => (int) ($stats[$tank->id]->bons ?? 0),
@@ -118,7 +119,7 @@ class FuelBonController extends Controller
 
         $vehicles = FuelVehicle::query()
             ->orderByRaw('site_id IS NULL')
-            ->orderByRaw('site_id = ? DESC', [$tank->site_id])
+            ->orderByRaw('site_id = ? DESC', [$tank->siteForUser($request->user())])
             ->orderByRaw('sort_order IS NULL')->orderBy('sort_order')->orderBy('code')
             ->get(['id', 'code', 'fleet_code', 'matricule', 'type', 'status', 'site_id'])
             ->map(function (FuelVehicle $v) use ($drivers, $sites, $tank) {
@@ -140,7 +141,7 @@ class FuelBonController extends Controller
     {
         $tank = $this->tank($request, $request->query('fuel_tank_id'));
         $code = FuelVehicle::normalizeCode($request->query('vehicle_code'));
-        $last = $code === null ? null : FuelMovement::where('site_id', $tank->site_id)
+        $last = $code === null ? null : FuelMovement::whereIn('site_id', $tank->siteIds())
             ->where('type', 'exit')->where('vehicle_code', $code)
             ->when($request->query('except'), fn ($q, $id) => $q->where('id', '!=', $id))
             ->orderByDesc('date')->orderByDesc('time')->orderByDesc('id')
@@ -165,7 +166,8 @@ class FuelBonController extends Controller
             $this->addUnknownVehicle($request, $tank, $data['vehicle_code']);
             $bon = FuelMovement::create($data + [
                 'fuel_tank_id' => $tank->id,
-                'site_id' => $tank->site_id,
+                // A shared citerne: the bon counts for the vehicle's site (FuelTank::lineSite).
+                'site_id' => $tank->lineSite($data['vehicle_code']),
                 'type' => 'exit',
                 'origin' => 'bon',
                 'created_by' => $user->id,
@@ -177,7 +179,7 @@ class FuelBonController extends Controller
         });
 
         $this->consumption->recalculate();
-        AuditLogger::log('bon.created', "Bon n° {$bon->bon_number} : {$bon->vehicle_code}, {$this->litres($bon)} L le {$bon->date->format('d/m/Y')} ({$tank->name})", $tank->site_id, $bon);
+        AuditLogger::log('bon.created', "Bon n° {$bon->bon_number} : {$bon->vehicle_code}, {$this->litres($bon)} L le {$bon->date->format('d/m/Y')} ({$tank->name})", $bon->site_id, $bon);
 
         return response()->json($this->present($bon) + ['warning' => $warning], 201);
     }
@@ -199,12 +201,12 @@ class FuelBonController extends Controller
             if ($data['vehicle_code'] !== $fuelMovement->vehicle_code) {
                 $this->addUnknownVehicle($request, $tank, $data['vehicle_code']);
             }
-            $fuelMovement->update($data);
+            $fuelMovement->update($data + ['site_id' => $tank->lineSite($data['vehicle_code'])]);
             $this->storeFiles($request, $fuelMovement);
         });
 
         $this->consumption->recalculate();
-        AuditLogger::log('bon.updated', "Bon n° {$fuelMovement->bon_number} ({$fuelMovement->vehicle_code}) du {$fuelMovement->date->format('d/m/Y')} modifié ({$tank->name})", $tank->site_id, $fuelMovement, $old, $data);
+        AuditLogger::log('bon.updated', "Bon n° {$fuelMovement->bon_number} ({$fuelMovement->vehicle_code}) du {$fuelMovement->date->format('d/m/Y')} modifié ({$tank->name})", $fuelMovement->site_id, $fuelMovement, $old, $data);
 
         return response()->json($this->present($fuelMovement->fresh()) + ['warning' => $warning]);
     }
@@ -225,14 +227,14 @@ class FuelBonController extends Controller
 
     public function attachments(Request $request, FuelMovement $fuelMovement)
     {
-        $this->ensureSiteAccess($request, $fuelMovement->site_id);
+        $this->ensureLineAccess($request, $fuelMovement);
 
         return response()->json($fuelMovement->attachments()->orderBy('id')->get());
     }
 
     public function attachment(Request $request, FuelMovement $fuelMovement, FuelBonAttachment $attachment)
     {
-        $this->ensureSiteAccess($request, $fuelMovement->site_id);
+        $this->ensureLineAccess($request, $fuelMovement);
         abort_if($attachment->fuel_movement_id !== $fuelMovement->id, 404);
         abort_unless(Storage::disk('local')->exists($attachment->path), 404, 'Fichier introuvable.');
 
@@ -294,10 +296,11 @@ class FuelBonController extends Controller
             'code' => $code,
             'fleet_code' => $code,
             'matricule' => $plate,
-            'site_id' => $tank->site_id,
+            // A shared citerne: the pompiste's own site among the citerne's sites.
+            'site_id' => $tank->siteForUser($request->user()),
             'notes' => 'Ajouté depuis un bon carburant par '.$request->user()->name.' le '.now()->format('d/m/Y'),
         ]);
-        AuditLogger::log('materiel.created', "Matériel {$code} ({$plate}) ajouté depuis un bon carburant ({$tank->name})", $tank->site_id, $vehicle);
+        AuditLogger::log('materiel.created', "Matériel {$code} ({$plate}) ajouté depuis un bon carburant ({$tank->name})", $vehicle->site_id, $vehicle);
     }
 
     protected function vehicleByCode(string $code): ?FuelVehicle
@@ -314,11 +317,17 @@ class FuelBonController extends Controller
         return $plate === '' || $plate === 'NULL' ? null : $plate;
     }
 
+    /** A line of a citerne is open to every site of that citerne (shared citernes). */
+    protected function ensureLineAccess(Request $request, FuelMovement $line): void
+    {
+        $line->tank ? $this->ensureTankAccess($request, $line->tank) : $this->ensureSiteAccess($request, $line->site_id);
+    }
+
     protected function tank(Request $request, mixed $id): FuelTank
     {
         abort_if(! $id, 422, 'Choisissez une citerne.');
         $tank = FuelTank::findOrFail($id);
-        $this->ensureSiteAccess($request, $tank->site_id);
+        $this->ensureTankAccess($request, $tank);
 
         return $tank;
     }
@@ -326,7 +335,7 @@ class FuelBonController extends Controller
     /** A pompiste corrects its own bons; a responsable / SuperAdmin any bon of its sites. */
     protected function ensureCanEdit(Request $request, FuelMovement $bon): void
     {
-        $this->ensureSiteAccess($request, $bon->site_id);
+        $this->ensureLineAccess($request, $bon);
         abort_if($bon->origin !== 'bon', 422, 'Cette ligne vient du fichier Excel de la citerne : elle se corrige depuis Consommation → Global.');
         $user = $request->user();
         abort_if($user->role === 'pompiste' && $bon->created_by !== $user->id, 403, 'Vous ne pouvez modifier que les bons que vous avez saisis.');
