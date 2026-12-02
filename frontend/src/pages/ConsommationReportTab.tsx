@@ -22,6 +22,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api, apiErrorMessage, downloadFile, uploadErrorMessage } from '../api/client';
+import { invalidateFuelScreens } from '../utils/fuelQueries';
 import { useFuelSite } from '../hooks/useFuelSite';
 import type { FuelAssignment, FuelBrand, FuelDailyReport, FuelReportVehicle } from '../types';
 import { Button } from '../components/ui/Button';
@@ -446,7 +447,7 @@ export function AssignmentsView({ siteFilter, assignments }: { siteFilter: { sit
     onSuccess: () => {
       toast.success('Affectation supprimée.');
       setDeleting(null);
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (err) => toast.error(apiErrorMessage(err)),
   });
@@ -459,7 +460,7 @@ export function AssignmentsView({ siteFilter, assignments }: { siteFilter: { sit
     try {
       const { data } = await api.post<{ created: number; updated: number; total: number }>('/fuel/assignments/import', form);
       toast.success(`Affectation importée : ${data.created} ajoutée(s), ${data.updated} mise(s) à jour.`);
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     } catch (err) {
       toast.error(uploadErrorMessage(err, file), { duration: 8000 });
     } finally {
@@ -593,7 +594,7 @@ function AssignmentFormModal({ assignment, siteFilter, onClose }: { assignment: 
     mutationFn: () => (assignment ? api.put(`/fuel/assignments/${assignment.id}`, { ...siteFilter, ...form }) : api.post('/fuel/assignments', { ...siteFilter, ...form })),
     onSuccess: () => {
       toast.success(assignment ? 'Affectation modifiée.' : 'Affectation ajoutée.');
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
       onClose();
     },
     onError: (err) => toast.error(apiErrorMessage(err)),

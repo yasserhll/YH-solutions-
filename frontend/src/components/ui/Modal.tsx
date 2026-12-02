@@ -1,4 +1,5 @@
 import { type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import clsx from 'clsx';
 import { useBackClose } from '../../hooks/useBackClose';
@@ -15,7 +16,10 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
   useBackClose(open, onClose);
   if (!open) return null;
 
-  return (
+  // Rendered on <body>: a modal opened from inside an animated card (a CSS
+  // transform makes `fixed` relative to that card) was trapped in the card
+  // instead of covering the screen (Global → "Bon" photos, 2026-12-02).
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-slate-900/40 safe-p sm:items-center"
       onClick={onClose}
@@ -42,6 +46,7 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
         {/* dvh, not vh: on iPhone 100vh includes the area under the toolbars. */}
         <div className="max-h-[75dvh] overflow-y-auto px-5 py-4">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

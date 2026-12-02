@@ -25,6 +25,7 @@ import {
 import { forgetSent, newRequestKey, postOrKeep, removePending, sameNumber, saveKept, showSent, usePending, type PendingItem } from '../utils/offlinePending';
 import { useConnectivity } from '../components/ConnectionStatus';
 import { api, apiErrorMessage, downloadFile, uploadErrorMessage, isQueuedOffline } from '../api/client';
+import { invalidateFuelScreens } from '../utils/fuelQueries';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
 import { SearchInput } from '../components/ui/SearchInput';
@@ -202,8 +203,7 @@ function PompisteView() {
       forgetSent((i) => i.kind === 'livraison' && i.tank_id === d.fuel_tank_id && sameNumber(i.bl_number, d.delivery_note));
       toast.success('Livraison supprimée');
       setDeleting(null);
-      queryClient.invalidateQueries({ queryKey: ['entrees'] });
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (e) => toast.error(apiErrorMessage(e)),
   });
@@ -471,8 +471,7 @@ function ManagerView() {
     onSuccess: () => {
       toast.success('Livraison supprimée');
       setDeleting(null);
-      queryClient.invalidateQueries({ queryKey: ['entrees'] });
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (e) => toast.error(apiErrorMessage(e)),
   });
@@ -485,7 +484,7 @@ function ManagerView() {
     },
     onSuccess: (result) => {
       setImportResult(result);
-      queryClient.invalidateQueries({ queryKey: ['entrees'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (e, file) => toast.error(uploadErrorMessage(e, file), { duration: 8000 }),
   });
@@ -1051,7 +1050,7 @@ function DeliveryForm({
   };
   const removeExisting = useMutation({
     mutationFn: (a: Attachment) => api.delete(`/entrees/${delivery!.id}/attachments/${a.id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['entrees'] }),
+    onSuccess: () => invalidateFuelScreens(queryClient),
     onError: (e) => toast.error(apiErrorMessage(e)),
   });
 
@@ -1123,8 +1122,7 @@ function DeliveryForm({
       const warning = (res.data as { warning?: string | null } | undefined)?.warning;
       if (warning) toast(warning, { icon: '⚠️', duration: 9000 });
       else if (!isQueuedOffline(res)) toast.success(delivery ? 'Livraison modifiée' : 'Livraison enregistrée');
-      queryClient.invalidateQueries({ queryKey: ['entrees'] });
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
       onClose();
     },
     onError: (e) => toast.error(apiErrorMessage(e, "La livraison n'a pas pu être enregistrée."), { duration: 6000 }),

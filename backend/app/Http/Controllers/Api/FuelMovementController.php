@@ -52,7 +52,7 @@ class FuelMovementController extends Controller
     public function update(Request $request, FuelMovement $fuelMovement)
     {
         $this->ensureEditable($request, $fuelMovement);
-        $data = $this->validated($request);
+        $data = $this->withLinkedFields($fuelMovement, $this->validated($request));
         $old = $fuelMovement->only(array_keys($data));
 
         DB::transaction(function () use ($request, $fuelMovement, $data) {
@@ -119,11 +119,37 @@ class FuelMovementController extends Controller
             'odometer' => ['nullable', 'numeric', 'min:0'],
             'quantity' => ['required', 'numeric', 'gt:0', 'max:100000'],
             'remark' => ['nullable', 'string', 'max:255'],
+            'bon_number' => ['sometimes', 'nullable', 'string', 'max:30'],
         ], [
             'quantity.gt' => 'La quantité doit être supérieure à 0.',
         ]);
         unset($data['fuel_tank_id']);
         $data['time'] = isset($data['time']) ? $data['time'].':00' : null;
+        if (array_key_exists('bon_number', $data)) {
+            $data['bon_number'] = trim((string) $data['bon_number']) ?: null;
+        }
+
+        return $data;
+    }
+
+    /**
+     * A correction made in the Global must read the same in Détail citernes and
+     * Bons carburant (user's rule, 2026-12-02) — they show this same row, but
+     * also its série / immatriculation, which depend on what was corrected:
+     * - litres changed → série fin = série départ + litres (the pump rule the
+     *   bon form applies too), so the citerne sheet stays coherent;
+     * - code changed → the Excel's own plate text (plate_label) belonged to the
+     *   old vehicle: dropped, so the new vehicle's matricule shows.
+     * For an imported row these go into its override as well (kept on re-import).
+     */
+    protected function withLinkedFields(FuelMovement $movement, array $data): array
+    {
+        if ($movement->serie_start !== null && abs((float) $data['quantity'] - (float) $movement->quantity) > 0.0001) {
+            $data['serie_end'] = round((float) $movement->serie_start + (float) $data['quantity'], 2);
+        }
+        if ($movement->plate_label !== null && $data['vehicle_code'] !== $movement->vehicle_code) {
+            $data['plate_label'] = null;
+        }
 
         return $data;
     }

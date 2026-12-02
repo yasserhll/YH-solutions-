@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, apiErrorMessage, isQueuedOffline } from '../api/client';
+import { invalidateFuelScreens } from '../utils/fuelQueries';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
 import { useIsPhone } from '../hooks/useIsPhone';
@@ -208,7 +209,7 @@ export default function BonsPage() {
       forgetSent((i) => i.kind === 'bon' && i.tank_id === tank?.id && sameNumber(i.bon_number, bon.bon_number));
       toast.success('Bon supprimé');
       setDeleting(null);
-      queryClient.invalidateQueries({ queryKey: ['bons'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (e) => toast.error(apiErrorMessage(e)),
   });
@@ -963,7 +964,7 @@ function BonForm({
 
   const removeExisting = useMutation({
     mutationFn: (a: BonAttachment) => api.delete(`/bons/${bon!.id}/attachments/${a.id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['bons'] }),
+    onSuccess: () => invalidateFuelScreens(queryClient),
     onError: (e) => toast.error(apiErrorMessage(e)),
   });
 
@@ -1022,8 +1023,7 @@ function BonForm({
       const warning = (res.data as { warning?: string | null } | undefined)?.warning;
       if (warning) toast(warning, { icon: '⚠️', duration: 9000 });
       else if (!isQueuedOffline(res)) toast.success(bon ? 'Bon modifié' : 'Bon enregistré');
-      queryClient.invalidateQueries({ queryKey: ['bons'] });
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
       onClose();
     },
     onError: (e) => toast.error(apiErrorMessage(e, "Le bon n'a pas pu être enregistré."), { duration: 6000 }),

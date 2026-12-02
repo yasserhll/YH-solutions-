@@ -33,6 +33,7 @@ import {
   ClipboardList,
   History,
   ReceiptText,
+  Camera,
 } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, apiErrorMessage, downloadFile, uploadErrorMessage } from '../api/client';
@@ -55,6 +56,8 @@ import type {
 } from '../types';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
+import { LinePhotosModal } from '../components/LinePhotosModal';
+import { invalidateFuelScreens } from '../utils/fuelQueries';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { SearchInput } from '../components/ui/SearchInput';
 import { Pagination } from '../components/ui/Pagination';
@@ -272,7 +275,7 @@ function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void 
     onSuccess: () => {
       toast.success('Ligne supprimée du global.');
       setDeletingRow(null);
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (err) => toast.error(apiErrorMessage(err)),
   });
@@ -621,11 +624,28 @@ function ConsumptionPill({ row }: { row: FuelGlobalRow }) {
 }
 
 function OriginBadge({ row }: { row: FuelGlobalRow }) {
+  const [photos, setPhotos] = useState(false);
   if (row.origin === 'bon')
     return (
-      <span title="Bon saisi par le pompiste (Bons carburant)" className="inline-flex items-center gap-0.5 rounded-full bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-orange-600 dark:bg-orange-500/10 dark:text-orange-400">
-        <ReceiptText size={9} /> Bon
-      </span>
+      <>
+        {/* Tap "Bon" → the bon's photos, to check the line against the paper when correcting it. */}
+        <button
+          type="button"
+          onClick={() => setPhotos(true)}
+          title="Voir les photos du bon"
+          className="inline-flex items-center gap-0.5 rounded-full bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-orange-600 ring-1 ring-inset ring-orange-200 hover:bg-orange-100 dark:bg-orange-500/10 dark:text-orange-400 dark:ring-orange-500/30 dark:hover:bg-orange-500/25"
+        >
+          <ReceiptText size={9} /> Bon <Camera size={9} />
+        </button>
+        {photos && (
+          <LinePhotosModal
+            lineId={row.id}
+            title={`Bon n° ${row.bon_number ?? '—'}${row.code ? ` · ${row.code}` : ''}`}
+            subtitle={`${frDate(row.date)}${row.time ? ` ${row.time.slice(0, 5)}` : ''} · ${row.quantity} L · ${row.tank} — touchez une photo pour l'ouvrir en grand.`}
+            onClose={() => setPhotos(false)}
+          />
+        )}
+      </>
     );
   if (row.origin === 'manual')
     return (
@@ -769,6 +789,7 @@ function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { 
     odometer: row?.odometer != null ? String(row.odometer) : '',
     quantity: row ? String(row.quantity) : '',
     remark: row?.remark ?? '',
+    bon_number: row?.bon_number ?? '',
   });
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -786,12 +807,13 @@ function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { 
         odometer: form.odometer === '' ? null : Number(form.odometer.replace(',', '.')),
         quantity: Number(form.quantity.replace(',', '.')),
         remark: form.remark.trim() || null,
+        bon_number: form.bon_number.trim() || null,
       };
       return row ? api.put(`/fuel/movements/${row.id}`, payload) : api.post('/fuel/movements', payload);
     },
     onSuccess: () => {
       toast.success(row ? 'Ligne modifiée — consommations recalculées.' : 'Sortie ajoutée au global.');
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
       onClose();
     },
     onError: (err) => toast.error(apiErrorMessage(err)),
@@ -835,11 +857,15 @@ function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { 
           />
           <TextField label="Litres" inputMode="decimal" value={form.quantity} onChange={set('quantity')} required placeholder="ex. 220" />
         </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <TextField label="N° de bon" inputMode="numeric" value={form.bon_number} onChange={set('bon_number')} maxLength={30} placeholder="optionnel" />
+        </div>
         <TextAreaField label="Remarque" value={form.remark} onChange={set('remark')} rows={2} maxLength={255} />
         <div className="flex gap-2 rounded-xl bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-500/10 dark:text-sky-300">
           <Sparkles size={14} className="mt-0.5 shrink-0" />
           <span>
-            Compteur début, parcours et consommation se recalculent automatiquement. Cette correction est conservée même si vous réimportez le
+            Compteur début, parcours et consommation se recalculent automatiquement. La correction s'applique aussi dans Détail citernes et
+            Bons carburant (si vous changez les litres, la série fin suit : série départ + litres). Elle est conservée même si vous réimportez le
             fichier Excel de la citerne.
           </span>
         </div>
@@ -895,7 +921,7 @@ function TanksTab({ onAddMatricule }: { onAddMatricule: (code: string) => void }
     onSuccess: () => {
       toast.success('Citerne supprimée.');
       setDeleteTank(null);
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (err) => toast.error(apiErrorMessage(err)),
   });
@@ -936,7 +962,7 @@ function TanksTab({ onAddMatricule }: { onAddMatricule: (code: string) => void }
       } catch (err) {
         patch(item.id, { status: 'error', error: uploadErrorMessage(err, item.file) });
       }
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     }
   }
 
@@ -1331,7 +1357,7 @@ function VehiclesTab({ prefillCode, onPrefillConsumed }: { prefillCode: string |
     onSuccess: () => {
       toast.success('Matricule supprimé.');
       setDeleting(null);
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     },
     onError: (err) => toast.error(apiErrorMessage(err)),
   });
@@ -1343,7 +1369,7 @@ function VehiclesTab({ prefillCode, onPrefillConsumed }: { prefillCode: string |
     try {
       const { data: r } = await api.post<{ created: number; updated: number; total: number }>('/fuel/vehicles/import', form);
       toast.success(`${r.total} matricules lus : ${r.created} ajoutés, ${r.updated} mis à jour.`, { duration: 5000 });
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
     } catch (err) {
       toast.error(uploadErrorMessage(err, file), { duration: 8000 });
     } finally {
@@ -1479,7 +1505,7 @@ function VehicleFormModal({ vehicle, onClose }: { vehicle: FuelVehicle | { code:
     },
     onSuccess: () => {
       toast.success(existing ? 'Matricule modifié.' : 'Matricule ajouté.');
-      queryClient.invalidateQueries({ queryKey: ['fuel'] });
+      invalidateFuelScreens(queryClient);
       onClose();
     },
     onError: (err) => toast.error(apiErrorMessage(err)),
