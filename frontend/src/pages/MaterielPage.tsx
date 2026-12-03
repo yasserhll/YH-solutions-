@@ -382,6 +382,9 @@ function QrModal({ vehicle, onClose }: { vehicle: Equipment; onClose: () => void
   );
 }
 
+/** Same rule as the server (FuelVehicle::isTankType): type "Citerne" or "CITERNE DE GASOIL" (not "CITERNE MOBILE"). */
+const isTankType = (type: string | null | undefined) => !!type && ['CITERNE', 'CITERNE DE GASOIL'].includes(type.trim().toUpperCase());
+
 function EquipmentFormModal({ vehicle, types, onClose }: { vehicle: Equipment | null; types: string[]; onClose: () => void }) {
   const queryClient = useQueryClient();
   const { sites, needsSiteSelect } = useSelectableSites();
@@ -432,6 +435,18 @@ function EquipmentFormModal({ vehicle, types, onClose }: { vehicle: Equipment | 
               <option key={t} value={t} />
             ))}
           </datalist>
+          <label className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800 sm:col-span-2 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={isTankType(form.type)}
+              onChange={(e) => setForm((f) => ({ ...f, type: e.target.checked ? 'CITERNE DE GASOIL' : '' }))}
+            />
+            <span>
+              <span className="font-medium">Citerne de gasoil</span>
+              <span className="block text-xs opacity-80">Tous les litres qu'elle reçoit sont affichés comme « Transfert » dans Consommation → Global, jamais comme consommation.</span>
+            </span>
+          </label>
           {needsSiteSelect && (
             <SelectField label="Site" required={!vehicle} value={form.site_id} onChange={set('site_id')}>
               <option value="">Sélectionner...</option>

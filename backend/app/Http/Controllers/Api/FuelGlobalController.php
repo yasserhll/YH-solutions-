@@ -27,12 +27,12 @@ class FuelGlobalController extends Controller
     use InteractsWithSites, ResolvesSingleSite;
 
     /**
-     * A SORTIE to another citerne (code "CIT85751", or a matriculation entry
-     * typed "Citerne") moves fuel between tanks, it isn't burnt by an engine:
+     * A SORTIE to another citerne (code "CIT85751", or a vehicle declared as a
+     * citerne de gasoil: type "Citerne" / "CITERNE DE GASOIL", see FuelVehicle::isTankType) moves fuel between tanks, it isn't burnt by an engine:
      * shown in the table, but kept out of every consumption KPI/chart so the
      * mobile citerne doesn't show up as the "biggest consumer".
      */
-    protected const TRANSFER_SQL = "(COALESCE(fuel_movements.vehicle_code, '') LIKE 'CIT%' OR COALESCE(v.type, '') = 'Citerne')";
+    protected const TRANSFER_SQL = "(COALESCE(fuel_movements.vehicle_code, '') LIKE 'CIT%' OR UPPER(TRIM(COALESCE(v.type, ''))) IN ('CITERNE', 'CITERNE DE GASOIL'))";
 
     public function index(Request $request)
     {

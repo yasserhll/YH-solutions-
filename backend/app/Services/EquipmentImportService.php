@@ -136,7 +136,7 @@ class EquipmentImportService
                 $vehicle = new FuelVehicle(['code' => $this->freeCode($pumpCode, $plate)]);
             }
             // A citerne marked "Citerne" in Matriculation stays one (its fills are transfers, not consumption).
-            if ($vehicle->type === 'Citerne') {
+            if (FuelVehicle::isTankType($vehicle->type) && ! FuelVehicle::isTankType($row['type'] ?? null)) {
                 unset($row['type']);
             } elseif ($row['type'] === null) {
                 unset($row['type']); // a sheet without a Type column (Arrêt & panne) keeps the known one

@@ -66,6 +66,12 @@ const nowHhmm = () => {
 };
 const plateKey = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[\s-]/g, '');
 const parcOf = (v: BonVehicle) => v.fleet_code ?? v.code;
+/**
+ * A citerne de gasoil (type "Citerne" / "CITERNE DE GASOIL" — not "CITERNE MOBILE" —, or a "CIT…" code — the same rule as the Global's
+ * transfers, FuelGlobalController::TRANSFER_SQL): shown in BLUE everywhere, never like a truck.
+ */
+const isTank = (type: string | null | undefined, code?: string | null) =>
+  (!!type && ['CITERNE', 'CITERNE DE GASOIL'].includes(type.trim().toUpperCase())) || (!!code && code.toUpperCase().startsWith('CIT'));
 const STORAGE_KEY = 'bons-citerne';
 const remembered = () => {
   try {
@@ -456,12 +462,18 @@ function PendingBonCard({ item }: { item: PendingItem }) {
 }
 
 function BonCard({ bon, editable, onEdit, onDelete, onProofs }: { bon: FuelBon; editable: boolean; onEdit: () => void; onDelete: () => void; onProofs: () => void }) {
+  const tankFill = isTank(bon.vehicle_type, bon.vehicle_code);
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+    <div className={clsx('rounded-2xl border p-4', tankFill ? 'border-blue-300 bg-blue-50 dark:border-blue-500/40 dark:bg-blue-500/10' : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900')}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-sm font-bold text-white dark:bg-white dark:text-slate-900">{bon.fleet_code ?? bon.vehicle_code ?? '—'}</span>
+            <span className={clsx('rounded-md px-2 py-0.5 font-mono text-sm font-bold', tankFill ? 'bg-blue-600 text-white' : 'bg-slate-900 text-white dark:bg-white dark:text-slate-900')}>{bon.fleet_code ?? bon.vehicle_code ?? '—'}</span>
+            {tankFill && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">
+                <Container size={12} /> Citerne · transfert
+              </span>
+            )}
             <span className="font-mono text-sm font-semibold text-red-600 dark:text-red-400">N° {bon.bon_number ?? '—'}</span>
           </div>
           <div className="mt-1 truncate text-sm text-slate-500 dark:text-slate-400">
@@ -1101,8 +1113,18 @@ function BonForm({
           <section>
             <div className={sectionTitle}>1 · Véhicule</div>
             {vehicle ? (
-              <div className="flex items-center gap-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50 p-3 dark:border-emerald-500/40 dark:bg-emerald-500/10">
-                <Truck size={30} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <div className={clsx('rounded-2xl border-2 p-3', isTank(vehicle.type, vehicle.code) ? 'border-blue-400 bg-blue-50 dark:border-blue-500/50 dark:bg-blue-500/10' : 'border-emerald-300 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10')}>
+              {isTank(vehicle.type, vehicle.code) && (
+                <div className="mb-2 flex items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-sm font-bold text-white">
+                  <Container size={18} /> CITERNE DE GASOIL — ce n'est pas un camion : ce plein est un transfert
+                </div>
+              )}
+              <div className="flex items-center gap-3">
+                {isTank(vehicle.type, vehicle.code) ? (
+                  <Container size={30} className="shrink-0 text-blue-600 dark:text-blue-400" />
+                ) : (
+                  <Truck size={30} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">{parcOf(vehicle)}</div>
                   <div className="truncate font-mono text-sm text-slate-600 dark:text-slate-300">{vehicle.matricule}</div>
@@ -1124,6 +1146,7 @@ function BonForm({
                   Changer
                 </button>
               </div>
+              </div>
             ) : outOfPark ? (
               <div className="space-y-2">
                 <Big label="Code du véhicule">
@@ -1133,8 +1156,14 @@ function BonForm({
                   <button
                     type="button"
                     onClick={() => pickVehicle(knownByCode)}
-                    className="w-full rounded-xl border-2 border-emerald-300 bg-emerald-50 px-4 py-3 text-left text-sm font-semibold text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300"
+                    className={clsx(
+                      'w-full rounded-xl border-2 px-4 py-3 text-left text-sm font-semibold',
+                      isTank(knownByCode.type, knownByCode.code)
+                        ? 'border-blue-400 bg-blue-50 text-blue-800 dark:border-blue-500/50 dark:bg-blue-500/10 dark:text-blue-300'
+                        : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300',
+                    )}
                   >
+                    {isTank(knownByCode.type, knownByCode.code) && 'Citerne de gasoil · '}
                     {parcOf(knownByCode)} est dans le matériel ({knownByCode.matricule ?? '—'}) : touchez pour le choisir
                   </button>
                 )}
@@ -1178,9 +1207,19 @@ function BonForm({
                 {results.length > 0 && (
                   <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
                     {results.map((v) => (
-                      <button key={v.id} type="button" onClick={() => pickVehicle(v)} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-100 dark:active:bg-slate-800">
-                        <span className="text-lg font-bold text-slate-900 dark:text-slate-100">{parcOf(v)}</span>
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => pickVehicle(v)}
+                        className={clsx(
+                          'flex w-full items-center gap-3 px-4 py-3 text-left',
+                          isTank(v.type, v.code) ? 'bg-blue-50 active:bg-blue-100 dark:bg-blue-500/10 dark:active:bg-blue-500/20' : 'active:bg-slate-100 dark:active:bg-slate-800',
+                        )}
+                      >
+                        {isTank(v.type, v.code) && <Container size={20} className="shrink-0 text-blue-600 dark:text-blue-400" />}
+                        <span className={clsx('text-lg font-bold', isTank(v.type, v.code) ? 'text-blue-700 dark:text-blue-300' : 'text-slate-900 dark:text-slate-100')}>{parcOf(v)}</span>
                         <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-500">{v.matricule}</span>
+                        {isTank(v.type, v.code) && <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-bold text-white">CITERNE</span>}
                         <span className="text-xs text-slate-400">{v.site_name ?? ''}</span>
                       </button>
                     ))}

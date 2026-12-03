@@ -1,5 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import clsx from 'clsx';
+import { Fuel, Users } from 'lucide-react';
+import GasoilDashboard from './GasoilDashboard';
 import { api } from '../api/client';
 import { useSiteParams } from '../hooks/useSiteParams';
 import type { DashboardData } from '../types';
@@ -14,7 +17,67 @@ function money(n: number) {
   return new Intl.NumberFormat('fr-MA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n) + ' DH';
 }
 
+const VIEW_KEY = 'dashboard-view';
+
+/**
+ * Two dashboards behind one switch (user's rule, 2026-12-03): "RH" (pointage,
+ * congés, sanctions, mouvements, caisse) and "Gasoil" (GasoilDashboard, only
+ * for an account with the Consommation session). The choice is in the URL
+ * (?vue=gasoil, so Back returns to it) and remembered on the device.
+ */
 export default function DashboardPage() {
+  const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const canGasoil = hasModule(user, 'consommation');
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(VIEW_KEY);
+  } catch {
+    /* private mode */
+  }
+  const view = canGasoil && (params.get('vue') ?? stored) === 'gasoil' ? 'gasoil' : 'rh';
+  const choose = (v: 'rh' | 'gasoil') => {
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      /* private mode */
+    }
+    setParams(v === 'gasoil' ? { vue: 'gasoil' } : {}, { replace: true });
+  };
+
+  return (
+    <div className="space-y-6">
+      {canGasoil && (
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900" role="tablist" aria-label="Tableau de bord">
+          {([
+            ['rh', 'RH & personnel', Users],
+            ['gasoil', 'Gasoil', Fuel],
+          ] as const).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={view === key}
+              onClick={() => choose(key)}
+              className={clsx(
+                'flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition',
+                view === key
+                  ? key === 'gasoil'
+                    ? 'bg-orange-500 text-white shadow-sm'
+                    : 'bg-slate-900 text-white shadow-sm dark:bg-slate-100 dark:text-slate-900'
+                  : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800',
+              )}
+            >
+              <Icon size={16} /> {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {view === 'gasoil' ? <GasoilDashboard /> : <RhDashboard />}
+    </div>
+  );
+}
+
+function RhDashboard() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const siteParams = useSiteParams();

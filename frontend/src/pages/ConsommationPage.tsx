@@ -40,6 +40,7 @@ import { api, apiErrorMessage, downloadFile, uploadErrorMessage } from '../api/c
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useSelectableSites } from '../hooks/useReferenceData';
 import { useUrlTab } from '../hooks/useUrlTab';
+import { useSearchParams } from 'react-router-dom';
 import { useFuelSite } from '../hooks/useFuelSite';
 import ReportTab from './ConsommationReportTab';
 import type {
@@ -257,12 +258,14 @@ function bucketLabel(key: string, g: Granularity) {
 
 function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void }) {
   const { siteId, siteFilter, ready, sitePicker } = useFuelSite('Global du site :');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [tankId, setTankId] = useState('');
-  const [searchInput, setSearchInput] = useState('');
+  // Deep links (the Gasoil dashboard): ?du=&au=&q=&anomaly=&citerne= pre-fill the filters.
+  const [urlParams] = useSearchParams();
+  const [dateFrom, setDateFrom] = useState(() => urlParams.get('du') ?? '');
+  const [dateTo, setDateTo] = useState(() => urlParams.get('au') ?? '');
+  const [tankId, setTankId] = useState(() => urlParams.get('citerne') ?? '');
+  const [searchInput, setSearchInput] = useState(() => urlParams.get('q') ?? '');
   const search = useDebounced(searchInput);
-  const [anomaly, setAnomaly] = useState<Anomaly>('');
+  const [anomaly, setAnomaly] = useState<Anomaly>(() => (urlParams.get('anomaly') ?? '') as Anomaly);
   const [page, setPage] = useState(1);
   const [granularity, setGranularity] = useState<Granularity>('jour');
   const [exporting, setExporting] = useState(false);
@@ -281,7 +284,14 @@ function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void 
   });
 
   useEffect(() => setPage(1), [dateFrom, dateTo, tankId, search, anomaly, siteId]);
-  useEffect(() => setTankId(''), [siteId]);
+  // Another site → its own citernes (but not on the first render: a deep link's ?citerne= stays).
+  const firstSite = useRef(siteId);
+  useEffect(() => {
+    if (siteId !== firstSite.current) {
+      firstSite.current = siteId;
+      setTankId('');
+    }
+  }, [siteId]);
 
   const filters = { ...siteFilter, date_from: dateFrom || undefined, date_to: dateTo || undefined, tank_id: tankId || undefined };
 
@@ -1528,7 +1538,10 @@ function VehicleFormModal({ vehicle, onClose }: { vehicle: FuelVehicle | { code:
           <option value="Engin">Engin</option>
           <option value="Véhicule léger">Véhicule léger</option>
           <option value="Groupe électrogène">Groupe électrogène</option>
-          <option value="Citerne">Citerne (transfert)</option>
+          <option value="Citerne">Citerne de gasoil (transfert)</option>
+          {form.type && !['Camion', 'Engin', 'Véhicule léger', 'Groupe électrogène', 'Citerne'].includes(form.type) && (
+            <option value={form.type}>{form.type.trim().toUpperCase() === 'CITERNE DE GASOIL' ? `${form.type} (transfert)` : form.type}</option>
+          )}
         </SelectField>
         <SelectField label="Marque (camions)" value={form.brand} onChange={(e) => setForm({ ...form, brand: e.target.value as FuelBrand | '' })}>
           <option value="">Par défaut du site (Louta : Sinotruk, autres sites : MAN)</option>
@@ -1542,7 +1555,7 @@ function VehicleFormModal({ vehicle, onClose }: { vehicle: FuelVehicle | { code:
           <option value="km">Kilomètres (L/100 km)</option>
         </SelectField>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Un camion Sinotruk se calcule à l'heure (litres / heures), un MAN ou Renault au kilomètre (litres / km × 100). Les engins E… sont toujours à l'heure. Sans marque, un camion D… prend la marque par défaut de son site : Sinotruk à Louta, MAN sur les autres sites. La marque se modifie aussi depuis Rapport → Affectation. « Compteur » force une exception (ex. camion d'arrosage au km). Le type « Citerne » marque ses pleins comme des transferts.
+          Un camion Sinotruk se calcule à l'heure (litres / heures), un MAN ou Renault au kilomètre (litres / km × 100). Les engins E… sont toujours à l'heure. Sans marque, un camion D… prend la marque par défaut de son site : Sinotruk à Louta, MAN sur les autres sites. La marque se modifie aussi depuis Rapport → Affectation. « Compteur » force une exception (ex. camion d'arrosage au km). Un type « Citerne » ou « CITERNE DE GASOIL » marque tous ses pleins comme des transferts (pas « CITERNE MOBILE »).
         </p>
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="secondary" onClick={onClose}>

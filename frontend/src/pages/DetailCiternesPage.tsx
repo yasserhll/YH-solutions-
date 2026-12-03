@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
@@ -90,9 +90,10 @@ export default function DetailCiternesPage() {
   // A pompiste always gets the simple screen, whatever the device reports.
   const phone = phoneScreen || user?.role === 'pompiste';
   const [params, setParams] = useSearchParams();
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [search, setSearch] = useState('');
+  // Deep links (the Gasoil dashboard): ?citerne=&du=&au=&q=.
+  const [dateFrom, setDateFrom] = useState(() => params.get('du') ?? '');
+  const [dateTo, setDateTo] = useState(() => params.get('au') ?? '');
+  const [search, setSearch] = useState(() => params.get('q') ?? '');
   const [type, setType] = useState<'' | 'entry' | 'exit'>('');
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
@@ -350,15 +351,22 @@ function PhoneDetail({
   loading: boolean;
   onPick: (id: number) => void;
 }) {
-  const [day, setDay] = useState(todayIso());
+  const [deepLink] = useSearchParams();
+  const [day, setDay] = useState(() => deepLink.get('du') ?? todayIso());
   const [type, setType] = useState<'' | 'entry' | 'exit'>('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => deepLink.get('q') ?? '');
   const [exporting, setExporting] = useState(false);
 
   // Open each citerne on its last day with lines (often yesterday or today).
   const tankId = tank?.id;
   const lastDay = tank?.date_to ?? null;
+  // …except on the first render of a deep link (?du= / ?q= from the Gasoil dashboard).
+  const keepDeepLink = useRef(!!(deepLink.get('du') || deepLink.get('q')));
   useEffect(() => {
+    if (keepDeepLink.current) {
+      if (tankId) keepDeepLink.current = false;
+      return;
+    }
     setDay(lastDay ?? todayIso());
     setSearch('');
   }, [tankId, lastDay]);

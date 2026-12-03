@@ -97,5 +97,21 @@ class FuelVehicle extends Model
     }
 
     /** SQL twin of unitFor() === 'km', for aggregates (needs fuel_vehicles joined as `v` and sites as `s`). */
+    /** Types that make a vehicle a citerne de gasoil (any case). "CITERNE MOBILE" is NOT one (user's rule, 2026-12-03). */
+    public const TANK_TYPES = ['CITERNE', 'CITERNE DE GASOIL'];
+
+    /**
+     * A vehicle declared as a citerne de gasoil (type "Citerne" or "CITERNE DE
+     * GASOIL", any case): every litre it takes is a TRANSFER between tanks,
+     * never consumption.
+     */
+    public static function isTankType(?string $type): bool
+    {
+        return $type !== null && in_array(mb_strtoupper(trim($type)), self::TANK_TYPES, true);
+    }
+
+    /** SQL twin of isTankType(), needs fuel_vehicles joined as `v`. */
+    public const TANK_TYPE_SQL = "UPPER(TRIM(COALESCE(v.type, ''))) IN ('CITERNE', 'CITERNE DE GASOIL')";
+
     public const KM_SQL = "(COALESCE(v.unit, CASE WHEN fuel_movements.vehicle_code LIKE 'E%' THEN NULL WHEN v.brand = 'sinotruk' THEN 'h' WHEN v.brand IN ('man', 'renault') THEN 'km' END, CASE WHEN fuel_movements.vehicle_code REGEXP '^[0-9]+$' THEN 'km' WHEN fuel_movements.vehicle_code LIKE 'D%' THEN s.truck_unit ELSE 'h' END) = 'km')";
 }
