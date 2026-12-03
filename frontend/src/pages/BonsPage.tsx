@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Container,
+  CalendarDays,
   FileText,
   Gauge,
   Keyboard,
@@ -100,6 +101,7 @@ const COMPANIES = ['TRANSWIN', 'LAHLAL', 'LEL'] as const;
 
 /** 1er shift by day, 2ème shift by night (a bon at 04:29 is the night shift's driver). */
 const shiftOf = (time: string) => {
+  if (!time) return 1;
   const h = Number(time.slice(0, 2));
   return Number.isNaN(h) ? 1 : h >= 6 && h < 18 ? 1 : 2;
 };
@@ -326,12 +328,13 @@ export default function BonsPage() {
           >
             <Keyboard size={40} />
             <span className="text-lg font-bold">Saisie manuelle</span>
+            {day !== todayIso() && <span className="text-xs font-semibold text-amber-600">bon du {fmtDate(day)}</span>}
           </button>
         </div>
         ) : (
         <div>
           <Button onClick={() => setForm({ bon: null, vehicle: null })}>
-            <Plus size={16} /> Nouveau bon
+            <Plus size={16} /> {day === todayIso() ? 'Nouveau bon' : `Nouveau bon du ${fmtDate(day)}`}
           </Button>
         </div>
       )}
@@ -393,6 +396,7 @@ export default function BonsPage() {
           bon={form.bon}
           initialVehicle={form.vehicle}
           scannedCode={form.scannedCode ?? null}
+          defaultDate={day}
           onClose={() => setForm(null)}
         />
       )}
@@ -808,6 +812,7 @@ function BonForm({
   bon,
   initialVehicle,
   scannedCode,
+  defaultDate,
   onClose,
 }: {
   tank: BonTank;
@@ -815,24 +820,29 @@ function BonForm({
   bon: FuelBon | null;
   initialVehicle: BonVehicle | null;
   scannedCode: string | null;
+  /** The day open on the page: a new bon is dated that day (user's rule, 2026-12-03: type a past day's bons). */
+  defaultDate: string;
   onClose: () => void;
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const known = bon?.company && (COMPANIES as readonly string[]).includes(bon.company);
-  const startTime = bon ? hhmm(bon.time) : nowHhmm();
+  const pastDay = !bon && defaultDate < todayIso();
+  // A past day's bon: the hour is the paper's, never "now" (left empty to type it).
+  const startTime = bon ? hhmm(bon.time) : pastDay ? '' : nowHhmm();
   const firstDriver = (v: BonVehicle | null) => (v ? (shiftOf(startTime) === 1 ? (v.driver_1 ?? v.driver_2) : (v.driver_2 ?? v.driver_1)) : null);
   const [form, setForm] = useState<FormState>({
     // The next n° in sequence, pre-filled; the pompiste can type another one.
     bon_number: bon ? str(bon.bon_number) : (tank.next_bon ?? ''),
-    date: bon?.date ?? todayIso(),
+    date: bon?.date ?? (pastDay ? defaultDate : todayIso()),
     time: startTime,
     company: bon ? (bon.company ? (known ? bon.company : 'AUTRES') : '') : 'TRANSWIN',
     company_other: bon?.company && !known ? bon.company : '',
     vehicle_code: bon ? str(bon.vehicle_code) : (initialVehicle?.code ?? scannedCode ?? ''),
     vehicle_matricule: '',
     odometer: str(bon?.odometer),
-    serie_start: bon ? str(bon.serie_start) : str(tank.last_serie),
+    // The citerne's CURRENT série only fits a bon of today; a past day's is typed from the paper.
+    serie_start: bon ? str(bon.serie_start) : pastDay ? '' : str(tank.last_serie),
     serie_end: str(bon?.serie_end),
     quantity: str(bon?.quantity),
     driver_name: bon ? str(bon.driver_name) : (firstDriver(initialVehicle) ?? ''),
@@ -920,7 +930,7 @@ function BonForm({
   const quantity = num(form.quantity);
   const litresMismatch = pumped !== null && quantity !== null && Math.abs(pumped - quantity) > 0.5;
   const endBeforeStart = pumped !== null && pumped < 0;
-  const serieGap = !bon && tank.last_serie !== null && start !== null && Math.abs(start - tank.last_serie) > 0.001;
+  const serieGap = !bon && !pastDay && tank.last_serie !== null && start !== null && Math.abs(start - tank.last_serie) > 0.001;
   const odometer = num(form.odometer);
   const odometerBack = odometer !== null && last?.odometer != null && odometer < last.odometer;
 
@@ -1115,6 +1125,24 @@ function BonForm({
         }
       >
         <div className="space-y-6">
+          {/* A bon of a past day: the date and hour are shown first, not hidden in "Autres informations". */}
+          {form.date !== todayIso() && (
+            <section className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 dark:border-amber-500/50 dark:bg-amber-500/10">
+              <div className="mb-2 flex items-center gap-2 text-sm font-bold text-amber-800 dark:text-amber-300">
+                <CalendarDays size={18} /> Bon d'un jour passé : {fmtDate(form.date)}
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-sm font-medium text-slate-600 dark:text-slate-300">
+                  Date du bon
+                  <input type="date" max={todayIso()} className={clsx(smallInput, 'mt-1')} value={form.date} onChange={set('date')} />
+                </label>
+                <label className="block text-sm font-medium text-slate-600 dark:text-slate-300">
+                  Heure du bon
+                  <input type="time" className={clsx(smallInput, 'mt-1')} value={form.time} onChange={set('time')} />
+                </label>
+              </div>
+            </section>
+          )}
           {/* 1. Véhicule */}
           <section>
             <div className={sectionTitle}>1 · Véhicule</div>
