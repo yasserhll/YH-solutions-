@@ -788,6 +788,10 @@ function GlobalTable({
  * and Consommation are never typed: the server recalculates the chain. The
  * correction survives a re-import of the citerne's Excel file.
  */
+/** Same rule as the Global's transfers (FuelGlobalController::TRANSFER_SQL): a "CIT…" code, or type "Citerne" / "CITERNE DE GASOIL". */
+const isTankVehicle = (v: { code: string; type: string | null }) =>
+  v.code.toUpperCase().startsWith('CIT') || (!!v.type && ['CITERNE', 'CITERNE DE GASOIL'].includes(v.type.trim().toUpperCase()));
+
 function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { row: FuelGlobalRow | null; tanks: FuelTank[]; defaultTankId: string; truckUnit: FuelUnit; onClose: () => void }) {
   const queryClient = useQueryClient();
   const today = new Date().toISOString().slice(0, 10);
@@ -807,6 +811,19 @@ function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { 
   // Same rule as FuelVehicle::unitFor() on the server (a D camion follows its site).
   const unit: FuelUnit = row && row.code === code ? row.unit : (/^\d+$/.test(code) ? 'km' : code.startsWith('D') ? truckUnit : 'h');
   const tankLocked = row?.origin === 'import';
+
+  // Which vehicle the code points to (user's rule, 2026-12-03: a bon booked on the wrong
+  // vehicle — 85751 instead of the citerne CIT85751 — is corrected here, so show what is picked).
+  const lookup = useDebounced(code, 250);
+  const { data: matches, isFetching: searching } = useQuery({
+    queryKey: ['fuel', 'vehicles', 'lookup', lookup],
+    queryFn: () => api.get<FuelVehiclesPage>('/fuel/vehicles', { params: { search: lookup, per_page: 8 } }).then((r) => r.data.data),
+    enabled: lookup.length >= 2,
+    staleTime: 60_000,
+  });
+  const exact = matches?.find((v) => v.code.toUpperCase() === code) ?? null;
+  const suggestions = (matches ?? []).filter((v) => v.code.toUpperCase() !== code).slice(0, 6);
+  const codeChanged = !!row && row.code !== code;
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -856,7 +873,8 @@ function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { 
             onChange={(e) => setForm((f) => ({ ...f, vehicle_code: e.target.value.toUpperCase() }))}
             required
             autoFocus={!row}
-            placeholder="ex. D244, E81, 85751"
+            placeholder="ex. D244, E81, CIT85751"
+            autoComplete="off"
           />
           <TextField
             label={`Compteur fin (${unit === 'km' ? 'km' : 'heures'})`}
@@ -867,6 +885,64 @@ function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { 
           />
           <TextField label="Litres" inputMode="decimal" value={form.quantity} onChange={set('quantity')} required placeholder="ex. 220" />
         </div>
+        {code.length >= 2 && (
+          <div className="space-y-2">
+            {exact ? (
+              <div
+                className={clsx(
+                  'flex items-center gap-3 rounded-xl border-2 px-3 py-2 text-sm',
+                  isTankVehicle(exact)
+                    ? 'border-blue-400 bg-blue-50 text-blue-800 dark:border-blue-500/50 dark:bg-blue-500/10 dark:text-blue-300'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300',
+                )}
+              >
+                {isTankVehicle(exact) ? <Container size={20} className="shrink-0" /> : <Truck size={20} className="shrink-0" />}
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold">
+                    {exact.code} <span className="font-mono font-normal">{exact.matricule ?? ''}</span>
+                    {exact.type && <span className="font-normal opacity-80"> · {exact.type}</span>}
+                  </div>
+                  <div className="text-xs">
+                    {isTankVehicle(exact) ? 'Citerne de gasoil : ce plein sera compté comme Transfert, pas comme consommation.' : 'Véhicule du matériel.'}
+                    {codeChanged && <span className="font-semibold"> Le plein passe de {row!.code} à {exact.code}.</span>}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              !searching &&
+              lookup === code && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300">
+                  <AlertTriangle size={16} className="shrink-0" /> « {code} » n'est pas dans la matriculation : choisissez le bon véhicule ci-dessous si c'est une faute de frappe.
+                </div>
+              )
+            )}
+            {suggestions.length > 0 && (
+              <div>
+                <div className="mb-1 text-xs font-medium text-slate-500 dark:text-slate-400">{exact ? 'Ou bien :' : 'Véhicules proches :'}</div>
+                <div className="flex flex-wrap gap-2">
+                  {suggestions.map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => setForm((f) => ({ ...f, vehicle_code: v.code }))}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm',
+                        isTankVehicle(v)
+                          ? 'border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100 dark:border-blue-500/40 dark:bg-blue-500/10 dark:text-blue-300 dark:hover:bg-blue-500/20'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
+                      )}
+                    >
+                      {isTankVehicle(v) && <Container size={14} />}
+                      <span className="font-bold">{v.code}</span>
+                      <span className="font-mono text-xs opacity-70">{v.matricule ?? ''}</span>
+                      {isTankVehicle(v) && <span className="rounded-full bg-blue-600 px-1.5 text-[10px] font-bold text-white">CITERNE</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <TextField label="N° de bon" inputMode="numeric" value={form.bon_number} onChange={set('bon_number')} maxLength={30} placeholder="optionnel" />
         </div>
