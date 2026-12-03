@@ -66,6 +66,12 @@ const nowHhmm = () => {
 };
 const plateKey = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[\s-]/g, '');
 const parcOf = (v: BonVehicle) => v.fleet_code ?? v.code;
+/** One-tap remarks for the usual cases (the pompiste can still type anything); parts joined with " · ". */
+const REMARK_CHIPS = ['Compteur en panne', 'Compteur illisible', 'Pas le plein complet'];
+const remarkParts = (remark: string) => remark.split('·').map((p) => p.trim()).filter(Boolean);
+const hasRemarkChip = (remark: string, chip: string) => remarkParts(remark).some((p) => p.toLowerCase() === chip.toLowerCase());
+const toggleRemarkChip = (remark: string, chip: string) =>
+  (hasRemarkChip(remark, chip) ? remarkParts(remark).filter((p) => p.toLowerCase() !== chip.toLowerCase()) : [...remarkParts(remark), chip]).join(' · ').slice(0, 255);
 /**
  * A citerne de gasoil (type "Citerne" / "CITERNE DE GASOIL" — not "CITERNE MOBILE" —, or a "CIT…" code — the same rule as the Global's
  * transfers, FuelGlobalController::TRANSFER_SQL): shown in BLUE everywhere, never like a truck.
@@ -1406,6 +1412,39 @@ function BonForm({
             <input ref={fileRef} type="file" accept="image/*,application/pdf" multiple className="hidden" onChange={(e) => (void addFiles(e.target.files), (e.target.value = ''))} />
           </section>
 
+          {/* 5. Remarque — optional, right under the photos (user's rule, 2026-12-03) */}
+          <section>
+            <div className={sectionTitle}>
+              5 · Remarque <span className="font-normal normal-case text-slate-400">(facultatif)</span>
+            </div>
+            <div className="mb-2 flex flex-wrap gap-2">
+              {REMARK_CHIPS.map((chip) => {
+                const on = hasRemarkChip(form.remark, chip);
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setForm((f) => ({ ...f, remark: toggleRemarkChip(f.remark, chip) }))}
+                    className={clsx(
+                      'rounded-full px-3 py-2 text-sm font-semibold ring-1',
+                      on ? 'bg-amber-500 text-white ring-amber-500' : 'bg-white text-slate-600 ring-slate-300 active:bg-slate-50 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-600',
+                    )}
+                  >
+                    {chip}
+                  </button>
+                );
+              })}
+            </div>
+            <textarea
+              rows={2}
+              maxLength={255}
+              className="w-full rounded-xl border-2 border-slate-300 bg-white px-4 py-3 text-base text-slate-900 focus:border-orange-500 focus:outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+              placeholder="Ex. compteur en panne, plein non complet…"
+              value={form.remark}
+              onChange={set('remark')}
+            />
+          </section>
+
           {/* Autres informations (pre-filled) */}
           <section className="rounded-2xl bg-slate-50 dark:bg-slate-800/50">
             <button type="button" onClick={() => setMore((m) => !m)} className="flex w-full items-center gap-2 px-4 py-3 text-left">
@@ -1457,10 +1496,6 @@ function BonForm({
                 <label className="block text-sm font-medium text-slate-600 dark:text-slate-300">
                   Pompiste
                   <input className={clsx(smallInput, 'mt-1')} value={form.pompiste_name} onChange={set('pompiste_name')} />
-                </label>
-                <label className="block text-sm font-medium text-slate-600 dark:text-slate-300">
-                  Remarque
-                  <input className={clsx(smallInput, 'mt-1')} placeholder="ex. S.P" value={form.remark} onChange={set('remark')} />
                 </label>
               </div>
             )}
