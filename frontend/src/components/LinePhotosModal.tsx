@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { FileText, Loader2, Paperclip } from 'lucide-react';
 import { api } from '../api/client';
 import { Modal } from './ui/Modal';
+import { useAuthedFileUrl } from '../hooks/useAuthedFileUrl';
 import { LoadingState } from './ui/States';
 
 interface LineAttachment {
@@ -45,12 +46,8 @@ export function LinePhotosModal({ lineId, title, subtitle, onClose }: { lineId: 
 
 /** One proof, fetched with the user's token (the files are never public). */
 function LinePhoto({ lineId, attachment: a }: { lineId: number; attachment: LineAttachment }) {
-  const { data: url, isLoading } = useQuery({
-    queryKey: ['citernes', 'detail', 'file', a.source, a.id],
-    queryFn: () =>
-      api.get<Blob>(`/citernes/detail/lines/${lineId}/attachments/${a.source}/${a.id}`, { responseType: 'blob' }).then((r) => URL.createObjectURL(r.data)),
-    staleTime: Infinity,
-  });
+  const { url: objectUrl, isLoading } = useAuthedFileUrl(`/citernes/detail/lines/${lineId}/attachments/${a.source}/${a.id}`);
+  const url = objectUrl ?? undefined;
   const isImage = a.mime.startsWith('image/');
   const tag = a.kind === 'bl' ? 'Bon de livraison' : a.kind === 'facture' ? 'Facture' : 'Photo du bon';
   return (

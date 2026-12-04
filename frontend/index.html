@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" translate="no">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/jpeg" href="/favicon.jpg" />
@@ -7,6 +7,11 @@
     <title>Solution Administrative</title>
     <meta name="description" content="Gestion RH et administrative multi-sites — pointage, congés, sanctions, caisse, personnel." />
     <meta name="theme-color" content="#0f172a" />
+    <!-- Never let the browser translate the page: Chrome's translation rewrites
+         the text nodes React owns, and React then crashes ("removeChild" /
+         "insertBefore") — a classic cause of a blank screen on phones set to
+         another language. -->
+    <meta name="google" content="notranslate" />
 
     <!-- Installable on iOS: Safari ignores the web manifest for these bits. -->
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
@@ -28,7 +33,68 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root" class="notranslate"></div>
+    <script>
+      // Blank-screen watchdog (field bug 2026-12-04), independent of the app's
+      // own code: if the app never draws (its script failed to load or run)
+      // or what it drew disappears, reload it by itself — at most 3 times in
+      // 10 minutes (shared with ErrorBoundary.recoverByReload), never when it
+      // would land on the browser's offline page — else show a Relancer button.
+      (function () {
+        var KEY = 'auto-recover-reloads';
+        var root = document.getElementById('root');
+        function empty() {
+          return !root || root.childElementCount === 0;
+        }
+        function note(reason) {
+          try {
+            var list = JSON.parse(localStorage.getItem('client-errors-v1') || '[]');
+            list.push({ at: new Date().toISOString(), kind: 'watchdog', message: reason, path: location.pathname, online: navigator.onLine, ua: navigator.userAgent.slice(0, 300) });
+            localStorage.setItem('client-errors-v1', JSON.stringify(list.slice(-30)));
+          } catch (e) {}
+        }
+        function canReload() {
+          if (!navigator.onLine && !(navigator.serviceWorker && navigator.serviceWorker.controller)) return false;
+          try {
+            var now = Date.now();
+            var recent = JSON.parse(sessionStorage.getItem(KEY) || '[]').filter(function (t) { return now - t < 600000; });
+            if (recent.length >= 3) return false;
+            recent.push(now);
+            sessionStorage.setItem(KEY, JSON.stringify(recent));
+          } catch (e) {}
+          return true;
+        }
+        function showButton() {
+          if (document.getElementById('blank-rescue')) return;
+          var box = document.createElement('div');
+          box.id = 'blank-rescue';
+          box.setAttribute('style', 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:24px;background:#0f172a;color:#e2e8f0;font:15px system-ui,sans-serif;text-align:center');
+          box.innerHTML = '<div><div style="font-weight:600;font-size:17px;margin-bottom:6px">L’application doit être relancée</div><div style="color:#94a3b8;margin-bottom:18px">Vos bons enregistrés ne sont pas perdus.</div><button style="background:#0284c7;color:#fff;border:0;border-radius:12px;padding:14px 22px;font-size:15px;font-weight:600">Relancer l’application</button></div>';
+          box.querySelector('button').onclick = function () { location.reload(); };
+          document.body.appendChild(box);
+        }
+        function rescue(reason) {
+          if (!empty()) return;
+          note(reason);
+          if (canReload()) location.reload();
+          else showButton();
+        }
+        // 1. The app never started: checked 10 s after everything loaded.
+        window.addEventListener('load', function () {
+          setTimeout(function () {
+            if (!window.__appBooted || empty()) rescue(window.__appBooted ? 'écran vide après démarrage' : 'application non démarrée');
+          }, 10000);
+        });
+        // 2. What the app drew disappeared later on (still empty 4 s after).
+        if (root && window.MutationObserver) {
+          var timer = 0;
+          new MutationObserver(function () {
+            clearTimeout(timer);
+            if (empty() && window.__appBooted) timer = setTimeout(function () { rescue('écran devenu vide'); }, 4000);
+          }).observe(root, { childList: true });
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

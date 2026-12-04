@@ -25,6 +25,7 @@ import {
 import { forgetSent, newRequestKey, postOrKeep, removePending, sameNumber, saveKept, showSent, usePending, type PendingItem } from '../utils/offlinePending';
 import { useConnectivity } from '../components/ConnectionStatus';
 import { api, apiErrorMessage, downloadFile, uploadErrorMessage, isQueuedOffline } from '../api/client';
+import { useAuthedFileUrl } from '../hooks/useAuthedFileUrl';
 import { invalidateFuelScreens } from '../utils/fuelQueries';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
@@ -876,11 +877,7 @@ function ImportResultModal({ result, onClose }: { result: ImportResult; onClose:
 /* ------------------------------------------------------------------ */
 
 function Thumb({ deliveryId, attachment, onRemove }: { deliveryId: number; attachment: Attachment; onRemove?: () => void }) {
-  const { data: url, isLoading } = useQuery({
-    queryKey: ['entrees', 'file', attachment.id],
-    queryFn: () => api.get<Blob>(`/entrees/${deliveryId}/attachments/${attachment.id}`, { responseType: 'blob' }).then((r) => URL.createObjectURL(r.data)),
-    staleTime: Infinity,
-  });
+  const { url, isLoading } = useAuthedFileUrl(`/entrees/${deliveryId}/attachments/${attachment.id}`);
   const isImage = attachment.mime.startsWith('image/');
   return (
     <div className="relative">

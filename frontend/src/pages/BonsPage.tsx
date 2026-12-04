@@ -32,6 +32,7 @@ import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
 import { useIsPhone } from '../hooks/useIsPhone';
 import { useBackClose } from '../hooks/useBackClose';
+import { useAuthedFileUrl } from '../hooks/useAuthedFileUrl';
 import { Button } from '../components/ui/Button';
 import type { BonAttachment, BonTank, BonVehicle, FuelBon, FuelBonPage } from '../types';
 import { SearchInput } from '../components/ui/SearchInput';
@@ -643,11 +644,7 @@ function HistoryTable({
 
 /** A proof file, fetched with the user's token (proofs are never public). */
 function AttachmentThumb({ bonId, attachment, onRemove }: { bonId: number; attachment: BonAttachment; onRemove?: () => void }) {
-  const { data: url, isLoading } = useQuery({
-    queryKey: ['bons', 'file', attachment.id],
-    queryFn: () => api.get<Blob>(`/bons/${bonId}/attachments/${attachment.id}`, { responseType: 'blob' }).then((r) => URL.createObjectURL(r.data)),
-    staleTime: Infinity,
-  });
+  const { url, isLoading } = useAuthedFileUrl(`/bons/${bonId}/attachments/${attachment.id}`);
   const isImage = attachment.mime.startsWith('image/');
   return (
     <div className="relative">

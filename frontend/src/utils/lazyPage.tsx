@@ -65,6 +65,11 @@ export function lazyPage(load: () => Promise<{ default: ComponentType<any> }>): 
 
 /** Loads every page in the background, one after the other, when the browser is idle. */
 export function preloadPages() {
+  // A low-memory phone (a pompiste's, ≤ 2 GB) keeps only the pages it opens
+  // in memory: every page file stays stored on the phone by the service
+  // worker (precache), so opening one still works offline, just not "warm".
+  const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean } };
+  if ((nav.deviceMemory !== undefined && nav.deviceMemory <= 2) || nav.connection?.saveData) return;
   const idle = (cb: () => void) =>
     'requestIdleCallback' in window ? window.requestIdleCallback(cb, { timeout: 3000 }) : setTimeout(cb, 1200);
   idle(async () => {

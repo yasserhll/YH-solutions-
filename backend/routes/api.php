@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\ContractController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CashAccountController;
 use App\Http\Controllers\Api\CashTransactionController;
+use App\Http\Controllers\Api\ClientErrorController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\DepartmentController;
 use App\Http\Controllers\Api\DisciplinaryWarningController;
@@ -51,6 +52,11 @@ Route::get('/ping', fn () => response()->json(['ok' => true]));
 // service worker, which has no token (authorized by the old endpoint).
 Route::get('/push/key', [PushSubscriptionController::class, 'key']);
 Route::post('/push/renew', [PushSubscriptionController::class, 'renew'])->middleware('throttle:30,1');
+
+// Crash / error reports from the browsers and phones (utils/diagnostics.ts),
+// written to storage/logs/client-errors-*.log. Public: a crash can happen
+// before login; the account is attached when a token is sent.
+Route::post('/client-errors', [ClientErrorController::class, 'store'])->middleware('throttle:30,1');
 
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);

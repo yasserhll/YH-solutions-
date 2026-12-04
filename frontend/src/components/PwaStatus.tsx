@@ -12,6 +12,7 @@ import {
   subscribeConnectivity,
 } from '../utils/connectivity';
 import { openWindowCount } from '../hooks/useBackClose';
+import { notAFile } from '../hooks/useAuthedFileUrl';
 
 type SyncFailure = { method: string; url: string; status?: number; message: string };
 
@@ -249,8 +250,8 @@ export function PwaStatus() {
         });
       }
       if (next.online && !wasOnline) {
-        // Back online: refetch what was shown from the offline copy.
-        queryClient.invalidateQueries();
+        // Back online: refetch what was shown from the offline copy (never the photos: a file never changes).
+        queryClient.invalidateQueries({ predicate: notAFile });
         if (next.queued === 0) toast.success('Connexion rétablie.', { id: 'online', duration: 2500 });
       }
       wasOnline = next.online;
@@ -282,7 +283,7 @@ export function PwaStatus() {
         (data.failed ?? []).forEach((f, i) =>
           toast.error(`Action hors connexion refusée par le serveur : ${f.message}`, { id: `offline-failed-${Date.now()}-${i}`, duration: 10000 }),
         );
-        queryClient.invalidateQueries();
+        queryClient.invalidateQueries({ predicate: notAFile });
       }
     }
     navigator.serviceWorker?.addEventListener('message', onSwMessage);

@@ -73,6 +73,15 @@ return [
             'replace_placeholders' => true,
         ],
 
+        // Crash reports sent by the browsers / phones (POST /api/client-errors).
+        'client' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/client-errors.log'),
+            'level' => 'debug',
+            'days' => 30,
+            'replace_placeholders' => true,
+        ],
+
         'slack' => [
             'driver' => 'slack',
             'url' => env('LOG_SLACK_WEBHOOK_URL'),

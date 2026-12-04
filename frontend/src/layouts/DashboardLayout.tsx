@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useState } from 'react';
 import { ConnectionStatus } from '../components/ConnectionStatus';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -330,9 +331,12 @@ export function DashboardLayout() {
         <main className="flex-1 safe-px pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] lg:p-6 lg:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
           {/* Pages load in their own file (utils/lazyPage.tsx): only the page
               area waits on a first visit — sidebar and top bar stay put. */}
-          <Suspense fallback={<PageLoading />}>
-            <Outlet />
-          </Suspense>
+          {/* A page that fails to draw never blanks the app: the top bar stays and the page recovers by itself. */}
+          <ErrorBoundary scope="page" resetKey={location.pathname}>
+            <Suspense fallback={<PageLoading />}>
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
     </div>
