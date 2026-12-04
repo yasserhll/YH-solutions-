@@ -390,7 +390,8 @@ export default function BonsPage() {
         )}
       </section>
 
-      {!isPompiste && <HistoryTable tank={tank!} canEdit={canEdit} onEdit={(b) => setForm({ bon: b, vehicle: null })} onDelete={setDeleting} onProofs={setViewing} />}
+      {/* The citerne's full table: SuperAdmin only (user's rule, 2026-12-04) — a pompiste / responsable sees just the day's bons. */}
+      {user?.role === 'superadmin' && <HistoryTable tank={tank!} canEdit={canEdit} onEdit={(b) => setForm({ bon: b, vehicle: null })} onDelete={setDeleting} onProofs={setViewing} />}
 
       {form && (
         <BonForm
