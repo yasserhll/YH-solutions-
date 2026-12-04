@@ -19,6 +19,14 @@
  *   triggered by Background Sync (Android/desktop), by any page message
  *   ("flush-offline-queue": network back, app reopened) and by the next API
  *   response that comes back from the network.
+ *
+ * SESSION: a queued write keeps the token it was made with, plus the account
+ *   (X-App-User). If that token was ended meanwhile (logout / login again on
+ *   the phone), the server answers 401: the write is NEVER dropped for that
+ *   (it used to be: a bon lost) — it waits, and is sent with the CURRENT
+ *   token of the SAME account as soon as the page hands it over
+ *   ('auth-token' message). Never with another account's token: a bon is
+ *   never booked under someone else's name.
  */
 const API_CACHE = 'api-get-v2';
 const DB_NAME = 'offline-queue';
@@ -115,8 +123,27 @@ const saveResult = (result) =>
   }, RESULTS).catch(() => undefined);
 const allResults = () => tx('readonly', (store) => asPromise(store.getAll()), RESULTS).catch(() => []);
 
+/* ---------------------------------------------------------------- session */
+
+// The page's current session ({ token, userId }), handed over by every open
+// page ('auth-token'). Memory only: never stored by the worker.
+let currentAuth = null;
+
+function headerOf(headers, name) {
+  const found = (headers || []).find(([k]) => k.toLowerCase() === name.toLowerCase());
+  return found ? found[1] : null;
+}
+
+/** The entry's headers, with the current token when it belongs to the same account. */
+function headersFor(entry) {
+  const sameUser = currentAuth && currentAuth.token && entry.userId && String(currentAuth.userId) === String(entry.userId);
+  if (!sameUser) return entry.headers;
+  return entry.headers.filter(([k]) => k.toLowerCase() !== 'authorization').concat([['Authorization', 'Bearer ' + currentAuth.token]]);
+}
+
 /** Queues a write and asks for a Background Sync; used by fetch AND by a page's own hand-over. */
 async function queueWrite(entry) {
+  if (!entry.userId) entry.userId = headerOf(entry.headers, 'X-App-User');
   await enqueue(entry);
   try {
     await self.registration.sync.register(SYNC_TAG);
@@ -285,6 +312,7 @@ async function sendOrQueue(request, path) {
     try {
       await queueWrite({
         key,
+        userId: request.headers.get('X-App-User'),
         url: request.url,
         method: request.method,
         headers: [...request.headers.entries()],
@@ -315,12 +343,15 @@ function flush() {
 
 // After any API answer from the network (cheap when the queue is empty).
 function flushSoon() {
-  if (flushTimer) return;
+  if (flushTimer || authBlocked) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
     flush();
   }, 500);
 }
+
+// Set when a replay met a 401: no retry loop until a page hands over a session.
+let authBlocked = false;
 
 async function replayAll() {
   let sent = 0;
@@ -347,7 +378,7 @@ async function replayAll() {
     try {
       response = await fetch(entry.url, {
         method: entry.method,
-        headers: entry.headers,
+        headers: headersFor(entry),
         body: entry.body,
         credentials: 'same-origin',
         signal: controller.signal,
@@ -361,6 +392,14 @@ async function replayAll() {
       clearTimeout(limit);
     }
     if (!fromApi(response)) break; // server still unreachable behind the proxy
+
+    // Session ended since it was queued: keep it (and the order), wait for the
+    // same account's current token. Never dropped, never sent as someone else.
+    if (response.status === 401 || response.status === 419) {
+      authBlocked = true;
+      broadcast({ type: 'offline-auth-needed', key: entry.key });
+      break;
+    }
 
     const retryLater = response.status >= 500 || response.status === 429 || response.status === 409 && response.headers.has('Retry-After');
     if (retryLater) {
@@ -411,6 +450,14 @@ self.addEventListener('sync', (event) => {
 self.addEventListener('message', (event) => {
   const type = event.data && event.data.type;
   if (type === 'flush-offline-queue') event.waitUntil(flush());
+  if (type === 'auth-token') {
+    const { token, userId } = event.data;
+    currentAuth = token && userId ? { token, userId: String(userId) } : null;
+    if (currentAuth) {
+      authBlocked = false;
+      event.waitUntil(flush());
+    }
+  }
   // Logout: this account's saved data leaves the device.
   if (type === 'clear-api-cache') event.waitUntil(caches.delete(API_CACHE));
   if (type === 'offline-queue-keys') {

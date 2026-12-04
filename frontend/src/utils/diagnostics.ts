@@ -149,6 +149,66 @@ export async function flushReports() {
 
 let installed = false;
 
+/**
+ * Did the PREVIOUS run of the app end without a normal close? (Android kills
+ * the browser page of a phone short of memory — typically while the camera
+ * app is in front — and no JS runs then, so nothing else can report it.)
+ * A heartbeat is kept in localStorage; `pagehide` (close, reload, update)
+ * marks the run as ended cleanly. At the next start, a run not marked clean
+ * is reported with where it was, whether it was in the background, its last
+ * memory reading and how long it had been running.
+ */
+const SESSION_KEY = 'app-run-v1';
+type Run = { started: number; beat: number; path: string; hidden: boolean; heap_mb: number | null; clean: boolean };
+
+function watchAbruptEnd() {
+  try {
+    const previous = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as Run | null;
+    const discarded = (document as unknown as { wasDiscarded?: boolean }).wasDiscarded === true;
+    if (previous && !previous.clean) {
+      reportError('abrupt-end', 'La session précédente de l’application s’est arrêtée brutalement (page tuée par le système ?)', {
+        previous_path: previous.path,
+        previous_was_hidden: previous.hidden,
+        previous_heap_mb: previous.heap_mb,
+        previous_uptime_s: Math.round((previous.beat - previous.started) / 1000),
+        seconds_since_last_beat: Math.round((Date.now() - previous.beat) / 1000),
+        discarded,
+      });
+    } else if (discarded) {
+      reportError('discarded', 'La page avait été retirée de la mémoire par le navigateur puis rechargée');
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  const run: Run = { started: Date.now(), beat: Date.now(), path: location.pathname, hidden: false, heap_mb: null, clean: false };
+  const beat = () => {
+    run.beat = Date.now();
+    run.path = location.pathname;
+    run.hidden = document.visibilityState === 'hidden';
+    const h = heap();
+    run.heap_mb = h ? Math.round(h.usedJSHeapSize / 1048576) : null;
+    try {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(run));
+    } catch {
+      /* full */
+    }
+  };
+  beat();
+  window.setInterval(() => document.visibilityState === 'visible' && beat(), 30_000);
+  document.addEventListener('visibilitychange', beat);
+  window.addEventListener('pagehide', () => {
+    run.clean = true;
+    beat();
+  });
+  window.addEventListener('pageshow', (e) => {
+    // Restored from the browser's page cache: running again.
+    if ((e as PageTransitionEvent).persisted) {
+      run.clean = false;
+      beat();
+    }
+  });
+}
+
 /** Errors outside React (event handlers, timers, promises, a script that failed to load). Call once at start-up. */
 export function installGlobalErrorHandlers() {
   if (installed) return;
@@ -177,6 +237,7 @@ export function installGlobalErrorHandlers() {
     reportError('promise', event.reason);
   });
 
+  watchAbruptEnd();
   sampleMemory();
   window.setInterval(sampleMemory, 10 * 60_000);
   window.addEventListener('online', () => scheduleFlush(1000));

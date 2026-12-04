@@ -25,6 +25,12 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  *
  * The frontend (api/client.ts) gives each write its own key; the offline
  * queue stores and replays it with that same key.
+ *
+ * Scope = the ACCOUNT (since 2026-12-04), no longer the token: a write queued
+ * on a phone and replayed after the pompiste logged out / in again arrives
+ * with a NEW token of the same account — it must still be recognised as the
+ * copy of the first one, or it would be saved twice. Keys claimed before
+ * that change (scope = hash of the token, kept 7 days) are still honoured.
  */
 class EnsureIdempotentWrites
 {
@@ -46,7 +52,23 @@ class EnsureIdempotentWrites
             return $next($request);
         }
 
-        $scope = hash('sha256', $token);
+        $tokenScope = hash('sha256', $token);
+        $user = $request->user('sanctum');
+        $scope = $user ? hash('sha256', 'user:'.$user->getAuthIdentifier()) : $tokenScope;
+
+        // A copy of a write made before the scope became the account.
+        if ($scope !== $tokenScope) {
+            try {
+                if (DB::table('idempotency_keys')->where('scope', $tokenScope)->where('key', $key)->exists()) {
+                    $legacy = $this->replay($tokenScope, $key);
+                    if ($legacy) {
+                        return $legacy;
+                    }
+                }
+            } catch (QueryException $e) {
+                // Table missing: handled below like before.
+            }
+        }
 
         // Claim the key; if a copy already holds it, answer like that copy.
         // (Two rounds: a copy that failed with a 5xx releases the key.)

@@ -117,7 +117,7 @@ async function unregisterAndReload() {
  * going through the proper PWA update path (skip-waiting + controllerchange)
  * rather than a plain `location.reload()`, which wouldn't hand control to
  * the new worker on its own. The banner is persistent (not a toast) and the
- * 30-second poll (`onRegisteredSW`, plus focus / foreground) re-checks for updates on
+ * /version.json check (every 5 s while visible) re-checks for updates on
  * a long-lived tab, so a shipped fix can't go unnoticed the way an ephemeral
  * toast could.
  */
@@ -173,28 +173,23 @@ export function PwaStatus() {
         console.error('Service worker registration failed', error);
       },
       onRegisteredSW(_url, registration) {
-        // A long-lived tab (this is the kind of app people leave open all
-        // day) otherwise only checks for a new version on navigation —
-        // poll too, so the RECHARGER banner can appear without anyone
-        // needing to close the tab first.
-        // A deploy must be offered within seconds, not after half an
-        // hour: check every 30 s (one small request for sw.js, the browser
-        // bypasses its HTTP cache for it), and at once whenever the app
-        // comes back to the foreground, gets the focus or the network.
-        // Throttled so these triggers never pile up.
+        // A new deploy is detected by /version.json (every 5 s, below), which
+        // then asks the worker to update at once. This is only a safety net
+        // for a build the version check could not see: at most every 5 min,
+        // when the app comes back to the foreground. (Field logs 2026-12-04:
+        // the old 30 s poll + every focus fetched sw.js and its 3 scripts
+        // ~450 times a night on the pompiste's phone, mostly on each return
+        // from the camera.)
         if (!registration) return;
-        let lastCheck = 0;
+        let lastCheck = Date.now();
         const checkForUpdate = () => {
-          if (Date.now() - lastCheck < 10_000 || !navigator.onLine) return;
+          if (Date.now() - lastCheck < 5 * 60_000 || !navigator.onLine) return;
           lastCheck = Date.now();
           registration.update().catch(() => undefined);
         };
-        setInterval(checkForUpdate, 30_000);
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible') checkForUpdate();
         });
-        window.addEventListener('focus', checkForUpdate);
-        window.addEventListener('online', checkForUpdate);
       },
     });
     updateSWRef.current = updateSW;
@@ -241,6 +236,7 @@ export function PwaStatus() {
     // Connectivity: a real check of the server, not navigator.onLine alone
     // (see utils/connectivity.ts). The browser's events only trigger it.
     let wasOnline = getConnectivity().online;
+    let lastRefreshAt = 0;
     const unsubscribe = subscribeConnectivity((next) => {
       if (!next.online && wasOnline) {
         toast('Mode hors connexion : vous pouvez continuer à travailler, tout sera envoyé au retour du réseau.', {
@@ -251,7 +247,11 @@ export function PwaStatus() {
       }
       if (next.online && !wasOnline) {
         // Back online: refetch what was shown from the offline copy (never the photos: a file never changes).
-        queryClient.invalidateQueries({ predicate: notAFile });
+        // At most once per 30 s: a weak signal goes off / on again and again.
+        if (Date.now() - lastRefreshAt > 30_000) {
+          lastRefreshAt = Date.now();
+          queryClient.invalidateQueries({ predicate: notAFile });
+        }
         if (next.queued === 0) toast.success('Connexion rétablie.', { id: 'online', duration: 2500 });
       }
       wasOnline = next.online;

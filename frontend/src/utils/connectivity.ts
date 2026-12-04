@@ -80,3 +80,38 @@ export function reportServerReached() {
 export function reportServerUnreachable() {
   void checkConnectivity();
 }
+
+/**
+ * The signed-in account, as saved for the CURRENT token (AuthContext's
+ * `me-offline`) — null when not signed in or not known yet.
+ */
+export function currentAccountId(): number | null {
+  try {
+    const token = localStorage.getItem('token');
+    const saved = JSON.parse(localStorage.getItem('me-offline') ?? 'null') as { token?: string; user?: { id?: number } } | null;
+    return token && saved?.token === token && typeof saved.user?.id === 'number' ? saved.user.id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Hands the current session to the service worker, so writes queued under an
+ * older token of the SAME account (logout / login again, session renewed)
+ * are sent instead of being refused (public/offline-sw.js, "SESSION").
+ * Called at start-up, on login / logout, and whenever a new worker takes over.
+ */
+export function sendAuthToServiceWorker() {
+  try {
+    const token = localStorage.getItem('token');
+    const userId = currentAccountId();
+    navigator.serviceWorker?.controller?.postMessage({ type: 'auth-token', token: token && userId ? token : null, userId });
+  } catch {
+    /* no worker: nothing queued there either */
+  }
+}
+
+if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+  navigator.serviceWorker.addEventListener('controllerchange', sendAuthToServiceWorker);
+  navigator.serviceWorker.ready.then(() => sendAuthToServiceWorker()).catch(() => undefined);
+}

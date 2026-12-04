@@ -1,5 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SiteFilterProvider } from './contexts/SiteFilterContext';
@@ -42,7 +42,39 @@ const queryClient = new QueryClient({
   // "offline" — the service worker answers it (saved copy for a read, the
   // offline queue for a write). With the default ('online') a bon saved with
   // no network stayed "Enregistrement…" forever and never reached the queue.
-  defaultOptions: { queries: { retry: 1, staleTime: 10_000, networkMode: 'always' }, mutations: { networkMode: 'always' } },
+  // refetchOnReconnect off: a weak signal flips the browser's online event
+  // again and again; the real "back online" (a server ping, PwaStatus)
+  // already refreshes the lists — once.
+  defaultOptions: {
+    queries: { retry: 1, staleTime: 10_000, networkMode: 'always', refetchOnReconnect: false },
+    mutations: { networkMode: 'always' },
+  },
+});
+
+/**
+ * "The app came back to the foreground" refreshes the lists only after a
+ * real absence (≥ 60 s). Field logs 2026-12-04: every photo of a bon sends
+ * the app to the camera and back, and each return re-downloaded every list
+ * on screen at the very moment the phone was decoding the photo (peak
+ * memory) — the pompiste's app was then relaunched by the system minutes
+ * later. A short trip (camera, gallery, a call) changes nothing on screen.
+ */
+const SHORT_ABSENCE_MS = 60_000;
+focusManager.setEventListener((setFocused) => {
+  let hiddenAt = 0;
+  const onVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      return;
+    }
+    if (hiddenAt && Date.now() - hiddenAt >= SHORT_ABSENCE_MS) {
+      // No argument = "focus event" (the library's own default), focus state stays visibility-based.
+      setFocused();
+    }
+    hiddenAt = 0;
+  };
+  document.addEventListener('visibilitychange', onVisibility, false);
+  return () => document.removeEventListener('visibilitychange', onVisibility);
 });
 
 // A bon / livraison saved offline was sent (or refused): refresh those lists.

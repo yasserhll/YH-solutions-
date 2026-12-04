@@ -35,7 +35,8 @@ import { Pagination } from '../components/ui/Pagination';
 import { Modal } from '../components/ui/Modal';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState, LoadingState } from '../components/ui/States';
-import { Big, Sheet, bigInput, compress, smallInput } from './BonsPage';
+import { Big, Sheet, bigInput, smallInput } from './BonsPage';
+import { preparePhotos, releasePhotos } from '../utils/photos';
 
 interface DeliveryTank {
   id: number;
@@ -1040,8 +1041,13 @@ function DeliveryForm({
   useEffect(() => () => filesRef.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
   const addFiles = async (list: FileList | null, target: 'bl' | 'facture' = 'bl') => {
     if (!list) return;
-    const picked = await Promise.all(Array.from(list).map(compress));
-    const add = (f: { file: File; url: string }[]) => [...f, ...picked.map((file) => ({ file, url: URL.createObjectURL(file) }))].slice(0, 10);
+    // One photo at a time, each with a small preview (utils/photos.ts: memory on the phone).
+    const picked = await preparePhotos(list);
+    const add = (f: { file: File; url: string }[]) => {
+      const next = [...f, ...picked];
+      releasePhotos(next.slice(10));
+      return next.slice(0, 10);
+    };
     if (target === 'facture') setInvoiceFiles(add);
     else setFiles(add);
   };

@@ -1,6 +1,6 @@
 import axios, { type AxiosResponse } from 'axios';
 import toast from 'react-hot-toast';
-import { reportServerReached, reportServerUnreachable, setQueuedCount, getConnectivity } from '../utils/connectivity';
+import { currentAccountId, reportServerReached, reportServerUnreachable, setQueuedCount, getConnectivity } from '../utils/connectivity';
 
 export const api = axios.create({
   baseURL: '/api',
@@ -26,6 +26,12 @@ api.interceptors.request.use((config) => {
   const method = (config.method ?? 'get').toLowerCase();
   if (method !== 'get' && !config.headers['X-Idempotency-Key']) {
     config.headers['X-Idempotency-Key'] = newIdempotencyKey();
+  }
+  // Which account made a write: if it waits in the offline queue and the
+  // session changes meanwhile, it is only ever sent for that same account.
+  if (method !== 'get') {
+    const account = currentAccountId();
+    if (account !== null) config.headers['X-App-User'] = String(account);
   }
   return config;
 });

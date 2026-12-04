@@ -27,7 +27,9 @@ import {
   X,
 } from 'lucide-react';
 import { api, apiErrorMessage, isQueuedOffline } from '../api/client';
-import { invalidateFuelScreens } from '../utils/fuelQueries';
+import { preparePhotos, previewFor, releasePhotos, type PickedPhoto } from '../utils/photos';
+import { bonDraftId, deleteDraft, loadDraft, saveDraft, type BonDraft } from '../utils/formDraft';
+import { bonTanksQuery, bonVehiclesQuery, invalidateFuelScreens } from '../utils/fuelQueries';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
 import { useIsPhone } from '../hooks/useIsPhone';
@@ -42,7 +44,7 @@ import { Modal } from '../components/ui/Modal';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState, LoadingState } from '../components/ui/States';
 import { QrScanner } from '../components/QrScanner';
-import { forgetSent, isWaiting, newRequestKey, nextNumber, postOrKeep, removePending, sameNumber, saveKept, showSent, usePending, type PendingItem } from '../utils/offlinePending';
+import { forgetSent, newRequestKey, nextNumber, postOrKeep, removePending, sameNumber, saveKept, showSent, usePending, type PendingItem } from '../utils/offlinePending';
 import { useConnectivity } from '../components/ConnectionStatus';
 
 /*
@@ -126,26 +128,7 @@ function matchQr(text: string, vehicles: BonVehicle[]): { vehicle: BonVehicle | 
   return { vehicle, parc: parc ?? (raw.length <= 30 && !raw.includes('\n') ? raw : null) };
 }
 
-/** Phone photos are 3–6 MB: shrink to ~1600 px JPEG before sending (keeps the original if it can't be read). */
-export async function compress(file: File): Promise<File> {
-  if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
-  try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
-    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
-    if (!blob || blob.size >= file.size) return file;
-    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
-  } catch {
-    return file;
-  }
-}
-
-type FormOpen = { bon: FuelBon | null; vehicle: BonVehicle | null; scannedCode?: string | null };
+type FormOpen = { bon: FuelBon | null; vehicle: BonVehicle | null; scannedCode?: string | null; draft?: BonDraft | null };
 
 export default function BonsPage() {
   const siteParams = useSiteParams();
@@ -161,10 +144,7 @@ export default function BonsPage() {
   const [deleting, setDeleting] = useState<FuelBon | null>(null);
   const [viewing, setViewing] = useState<FuelBon | null>(null);
 
-  const { data: tanks, isLoading: tanksLoading } = useQuery({
-    queryKey: ['bons', 'tanks', siteParams],
-    queryFn: () => api.get<BonTank[]>('/bons/tanks', { params: siteParams }).then((r) => r.data),
-  });
+  const { data: tanks, isLoading: tanksLoading, dataUpdatedAt: tanksAt } = useQuery(bonTanksQuery<BonTank[]>(siteParams));
 
   const urlTank = Number(params.get('citerne')) || null;
   const tankId = urlTank ?? (tanks?.length === 1 ? tanks[0].id : remembered());
@@ -177,38 +157,61 @@ export default function BonsPage() {
 
   // Bons saved WITHOUT network, still waiting to be sent (utils/offlinePending).
   const pending = usePending('bon', tank?.id, user?.id);
-  const waiting = pending.filter(isWaiting).sort((a, b) => a.created_at - b.created_at);
-  const waitingSig = JSON.stringify(waiting.map((p) => [p.key, p.serie_end, p.bon_number]));
-  // The next bon starts after them: série fin of the last one, n° + 1.
+  // The next bon follows the LAST bon typed on this phone (its série fin, its
+  // n° + 1) unless the citerne's figures already include it: it may still be
+  // waiting, or sent after the citerne was fetched, or an older copy of the
+  // citerne was served while the network dropped. Without it a bon typed right
+  // after the previous one got the same n° and série départ (endurance /
+  // weak-network tests, 2026-12-04).
+  const ahead = pending.filter((p) => !p.error).sort((a, b) => a.created_at - b.created_at);
+  const lastTyped = ahead.length ? ahead[ahead.length - 1] : null;
+  const lastInTank =
+    !!lastTyped?.sent_at &&
+    tanksAt > lastTyped.sent_at &&
+    !(lastTyped.serie_end != null && tank?.last_serie != null && lastTyped.serie_end > Number(tank.last_serie));
+  const waitingSig = JSON.stringify(lastTyped && !lastInTank ? [lastTyped.key, lastTyped.serie_end, lastTyped.bon_number] : null);
   const effectiveTank = useMemo(() => {
-    if (!tank || waiting.length === 0) return tank;
-    const lastEnd = waiting[waiting.length - 1].serie_end;
+    if (!tank || !lastTyped || lastInTank) return tank;
     return {
       ...tank,
-      last_serie: lastEnd ?? tank.last_serie,
-      next_bon: nextNumber(tank.next_bon, waiting.map((p) => p.bon_number)),
+      last_serie: lastTyped.serie_end ?? tank.last_serie,
+      next_bon: nextNumber(tank.next_bon, [lastTyped.bon_number]),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tank, waitingSig]);
 
-  // While online: keep every citerne's vehicle list on the phone, so the form
-  // still finds the vehicles after the network is lost.
-  useEffect(() => {
-    tanks?.forEach((t) =>
-      queryClient.prefetchQuery({
-        queryKey: ['bons', 'vehicles', t.id],
-        queryFn: () => api.get<BonVehicle[]>('/bons/vehicles', { params: { fuel_tank_id: t.id } }).then((r) => r.data),
-        staleTime: 5 * 60_000,
-      }),
-    );
-  }, [tanks, queryClient]);
+  // Every citerne's vehicle list is fetched ONCE at start-up by DashboardLayout
+  // (same query keys, utils/fuelQueries.ts) and kept by the service worker for
+  // offline use — no second copy of each list from here.
+  const { data: vehicles = [], isFetched: vehiclesReady } = useQuery({ ...bonVehiclesQuery<BonVehicle[]>(tank?.id), enabled: !!tank });
 
-  const { data: vehicles = [] } = useQuery({
-    queryKey: ['bons', 'vehicles', tank?.id],
-    queryFn: () => api.get<BonVehicle[]>('/bons/vehicles', { params: { fuel_tank_id: tank!.id } }).then((r) => r.data),
-    enabled: !!tank,
-    staleTime: 5 * 60_000,
-  });
+  // The app was stopped by the system in the middle of a bon (Android does it
+  // while the camera is in front, on a phone short of memory): reopening the
+  // page reopens that bon as it was (utils/formDraft.ts).
+  const pendingKeys = useRef<string[]>([]);
+  pendingKeys.current = pending.map((p) => p.key);
+  const vehiclesRef = useRef(vehicles);
+  vehiclesRef.current = vehicles;
+  const restoredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!tank || !user || !vehiclesReady) return;
+    const id = bonDraftId(user.id, tank.id);
+    if (restoredFor.current === id) return;
+    restoredFor.current = id;
+    void loadDraft(id).then((draft) => {
+      if (!draft) return;
+      // Already saved or waiting in the offline queue under this key: nothing to bring back.
+      if (pendingKeys.current.includes(draft.key)) return void deleteDraft(id);
+      const vehicle = draft.vehicleCode ? (vehiclesRef.current.find((v) => v.code === draft.vehicleCode) ?? null) : null;
+      let opened = false;
+      setForm((current) => {
+        if (current) return current; // the pompiste already opened another form
+        opened = true;
+        return { bon: null, vehicle, draft };
+      });
+      if (opened) toast('Bon en cours récupéré : vérifiez-le puis enregistrez.', { icon: '📝', id: 'bon-draft', duration: 6000 });
+    });
+  }, [tank, user, vehiclesReady]);
 
   const dayParams = { fuel_tank_id: tank?.id, date_from: day, date_to: day, per_page: 200 };
   const { online } = useConnectivity();
@@ -304,7 +307,7 @@ export default function BonsPage() {
         <div className="min-w-0 flex-1">
           <div className="truncate text-lg font-bold">{tank!.name}</div>
           <div className="text-sm text-slate-300">
-            {tank!.site.name} · série actuelle <span className="font-mono font-semibold text-white">{fmt(waiting.length ? effectiveTank!.last_serie : (dayList?.last_serie ?? tank!.last_serie))}</span>
+            {tank!.site.name} · série actuelle <span className="font-mono font-semibold text-white">{fmt(lastTyped && !lastInTank ? effectiveTank!.last_serie : (dayList?.last_serie ?? tank!.last_serie))}</span>
           </div>
         </div>
         {tanks.length > 1 && (
@@ -397,6 +400,7 @@ export default function BonsPage() {
           bon={form.bon}
           initialVehicle={form.vehicle}
           scannedCode={form.scannedCode ?? null}
+          draft={form.draft ?? null}
           defaultDate={day}
           onClose={() => setForm(null)}
         />
@@ -797,6 +801,8 @@ interface FormState {
 const str = (v: number | string | null | undefined) => (v === null || v === undefined ? '' : String(v));
 const clean = (v: string) => v.replace(',', '.').replace(/\s/g, '');
 const num = (v: string) => (clean(v) === '' ? null : Number(clean(v)));
+/** The fields of an interrupted bon (utils/formDraft.ts) over the freshly pre-filled ones. */
+const withDraft = (draft: BonDraft | null, base: FormState): FormState => (draft ? { ...base, ...(draft.form as Partial<FormState>) } : base);
 
 /**
  * The paper BON, in the order the pompiste fills it: véhicule (scanned or
@@ -809,6 +815,7 @@ function BonForm({
   bon,
   initialVehicle,
   scannedCode,
+  draft,
   defaultDate,
   onClose,
 }: {
@@ -817,6 +824,8 @@ function BonForm({
   bon: FuelBon | null;
   initialVehicle: BonVehicle | null;
   scannedCode: string | null;
+  /** A bon interrupted earlier (app stopped by the system), brought back as it was. */
+  draft: BonDraft | null;
   /** The day open on the page: a new bon is dated that day (user's rule, 2026-12-03: type a past day's bons). */
   defaultDate: string;
   onClose: () => void;
@@ -828,7 +837,7 @@ function BonForm({
   // A past day's bon: the hour is the paper's, never "now" (left empty to type it).
   const startTime = bon ? hhmm(bon.time) : pastDay ? '' : nowHhmm();
   const firstDriver = (v: BonVehicle | null) => (v ? (shiftOf(startTime) === 1 ? (v.driver_1 ?? v.driver_2) : (v.driver_2 ?? v.driver_1)) : null);
-  const [form, setForm] = useState<FormState>({
+  const [form, setForm] = useState<FormState>(() => withDraft(draft, {
     // The next n° in sequence, pre-filled; the pompiste can type another one.
     bon_number: bon ? str(bon.bon_number) : (tank.next_bon ?? ''),
     date: bon?.date ?? (pastDay ? defaultDate : todayIso()),
@@ -846,16 +855,65 @@ function BonForm({
     driver_cin: str(bon?.driver_cin),
     pompiste_name: bon?.pompiste_name ?? user?.name ?? '',
     remark: str(bon?.remark),
-  });
+  }));
   // Which of the two was typed last: it wins and the other is computed from it.
   const [computed, setComputed] = useState<'end' | 'litres' | null>(null);
   const [vehicle, setVehicle] = useState<BonVehicle | null>(initialVehicle ?? (bon ? (vehicles.find((v) => v.code === bon.vehicle_code) ?? null) : null));
-  const [outOfPark, setOutOfPark] = useState(!!scannedCode || (!!bon && !vehicles.some((v) => v.code === bon.vehicle_code)));
+  const [outOfPark, setOutOfPark] = useState(draft ? draft.outOfPark : !!scannedCode || (!!bon && !vehicles.some((v) => v.code === bon.vehicle_code)));
   const [vehicleSearch, setVehicleSearch] = useState('');
   const phone = useIsPhone();
   const [scanning, setScanning] = useState(false);
   const [more, setMore] = useState(false);
-  const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
+  const [files, setFiles] = useState<PickedPhoto[]>([]);
+
+  // ---- Draft of a NEW bon (utils/formDraft.ts): kept on the phone while typed.
+  const draftId = !bon && user ? bonDraftId(user.id, tank.id) : null;
+  // One key for this bon until the server refuses it: a copy saved again after
+  // the app was stopped is recognised by the server, never a second bon.
+  const [requestKey, setRequestKey] = useState(() => draft?.key ?? newRequestKey());
+  const closedRef = useRef(false);
+  const draftTimer = useRef<number | undefined>(undefined);
+  // Saved a moment after each change, as soon as something was really entered.
+  useEffect(() => {
+    if (!draftId || closedRef.current) return;
+    const entered = files.length > 0 || !!vehicle || form.vehicle_code.trim() !== '' || form.quantity.trim() !== '';
+    if (!entered) return;
+    window.clearTimeout(draftTimer.current);
+    draftTimer.current = window.setTimeout(() => {
+      if (closedRef.current) return;
+      void saveDraft({
+        id: draftId,
+        savedAt: Date.now(),
+        key: requestKey,
+        form: { ...form },
+        vehicleCode: vehicle?.code ?? null,
+        outOfPark,
+        photos: files.map(({ file }) => ({ name: file.name, type: file.type, blob: file })),
+      });
+    }, 500);
+    return () => window.clearTimeout(draftTimer.current);
+  }, [draftId, form, vehicle, outOfPark, files, requestKey]);
+  // Closed (saved, or given up): the draft goes, and nothing writes it back.
+  const closeForm = () => {
+    closedRef.current = true;
+    window.clearTimeout(draftTimer.current);
+    if (draftId) void deleteDraft(draftId);
+    onClose();
+  };
+  useEffect(() => {
+    if (!draft?.photos.length) return;
+    let cancelled = false;
+    void (async () => {
+      const restored: PickedPhoto[] = [];
+      for (const p of draft.photos) restored.push(await previewFor(new File([p.blob], p.name, { type: p.type })));
+      if (cancelled) return releasePhotos(restored);
+      setFiles((f) => [...restored, ...f].slice(0, 10));
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const bonRef = useRef<HTMLInputElement>(null);
@@ -980,8 +1038,13 @@ function BonForm({
 
   const addFiles = async (list: FileList | null) => {
     if (!list) return;
-    const picked = await Promise.all(Array.from(list).map(compress));
-    setFiles((f) => [...f, ...picked.map((file) => ({ file, url: URL.createObjectURL(file) }))].slice(0, 10));
+    // One photo at a time, each with a small preview (utils/photos.ts: memory on the phone).
+    const picked = await preparePhotos(list);
+    setFiles((f) => {
+      const next = [...f, ...picked];
+      releasePhotos(next.slice(10));
+      return next.slice(0, 10);
+    });
   };
   const filesRef = useRef(files);
   filesRef.current = files;
@@ -1019,11 +1082,13 @@ function BonForm({
   };
 
   const save = useMutation({
-    // A fresh key per attempt (a refused attempt must not be replayed as-is);
-    // the same key identifies the bon in the offline queue.
+    // A new bon keeps ONE key until the server refuses it (a refused attempt
+    // must not be replayed as-is): saving it again after the app was stopped
+    // mid-save then never makes a second bon. The same key identifies it in
+    // the offline queue.
     mutationFn: async () => {
-      const key = newRequestKey();
-      if (bon) return { res: await postOrKeep(`/bons/${bon.id}`, buildBody, key) };
+      if (bon) return { res: await postOrKeep(`/bons/${bon.id}`, buildBody, newRequestKey()) };
+      const key = requestKey;
       const res = await saveKept('/bons', buildBody, {
         key,
         kind: 'bon',
@@ -1049,9 +1114,14 @@ function BonForm({
       if (warning) toast(warning, { icon: '⚠️', duration: 9000 });
       else if (!isQueuedOffline(res)) toast.success(bon ? 'Bon modifié' : 'Bon enregistré');
       invalidateFuelScreens(queryClient);
-      onClose();
+      closeForm();
     },
-    onError: (e) => toast.error(apiErrorMessage(e, "Le bon n'a pas pu être enregistré."), { duration: 6000 }),
+    onError: (e) => {
+      // Refused by the server (4xx): the next attempt is a new request.
+      const status = (e as { response?: { status?: number } }).response?.status;
+      if (status && status >= 400 && status < 500) setRequestKey(newRequestKey());
+      toast.error(apiErrorMessage(e, "Le bon n'a pas pu être enregistré."), { duration: 6000 });
+    },
   });
 
   const proofCount = files.length + existing.length;
@@ -1106,7 +1176,7 @@ function BonForm({
     <>
       <Sheet
         title={bon ? `Modifier le bon n° ${bon.bon_number ?? ''}` : `Nouveau bon · ${tank.name}`}
-        onClose={onClose}
+        onClose={closeForm}
         footer={
           <button
             onClick={submit}

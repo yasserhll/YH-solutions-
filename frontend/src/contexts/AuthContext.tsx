@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { disablePushOnThisDevice } from '../hooks/usePushNotifications';
-import { askServiceWorker } from '../utils/connectivity';
+import { askServiceWorker, getConnectivity, sendAuthToServiceWorker } from '../utils/connectivity';
 import type { AuthUser } from '../types';
 
 interface AuthContextValue {
@@ -79,6 +79,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!isAuthUser(res.data)) throw new Error('not the API');
           setUser(res.data);
           rememberUser(token, res.data);
+          sendAuthToServiceWorker();
           setIsLoading(false);
         })
         .catch((error) => {
@@ -114,9 +115,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('token', res.data.token);
     rememberUser(res.data.token, res.data.user);
     setUser(res.data.user);
+    // Writes queued under this account's previous session can go out now.
+    sendAuthToServiceWorker();
   }
 
   async function logout() {
+    // Actions still waiting are kept on the phone (never lost) and sent at this
+    // account's next login — but not before: say so instead of logging out blindly.
+    const waiting = getConnectivity().queued;
+    if (
+      waiting > 0 &&
+      !window.confirm(
+        `${waiting === 1 ? '1 action n’est' : `${waiting} actions ne sont`} pas encore envoyée(s) au serveur. ` +
+          'Elles restent sur ce téléphone et partiront à la prochaine connexion de CE compte. Se déconnecter quand même ?',
+      )
+    )
+      return;
     try {
       // This device must stop receiving the account's notifications.
       await disablePushOnThisDevice().catch(() => undefined);
@@ -124,6 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       localStorage.removeItem('token');
       forgetUser();
+      sendAuthToServiceWorker();
       // This account's offline copies leave the device too.
       askServiceWorker('clear-api-cache');
       setUser(null);

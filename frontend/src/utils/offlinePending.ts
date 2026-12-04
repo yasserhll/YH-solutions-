@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import toast from 'react-hot-toast';
 import type { AxiosResponse } from 'axios';
 import { api, isQueuedOffline } from '../api/client';
-import { getConnectivity, reportServerUnreachable, setQueuedCount } from './connectivity';
+import { currentAccountId, getConnectivity, reportServerUnreachable, setQueuedCount } from './connectivity';
 
 /**
  * What the pompiste saved WITHOUT network and is still waiting in the service
@@ -250,6 +250,8 @@ export async function queueThroughServiceWorker(path: string, body: FormData, ke
     ];
     const token = localStorage.getItem('token');
     if (token) headers.push(['Authorization', 'Bearer ' + token]);
+    const account = currentAccountId();
+    if (account !== null) headers.push(['X-App-User', String(account)]);
     const entry = { key, url: request.url, method: 'POST', headers, body: await request.arrayBuffer() };
     return await new Promise<boolean>((resolve) => {
       const channel = new MessageChannel();

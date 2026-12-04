@@ -40,7 +40,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { ContractNotifications } from '../components/ContractNotifications';
 import { useSiteFilter } from '../contexts/SiteFilterContext';
 import { useTheme } from '../contexts/ThemeContext';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { bonTanksQuery, bonVehiclesQuery } from '../utils/fuelQueries';
 import { api } from '../api/client';
 import type { AuthUser, ModuleKey, Site } from '../types';
 import { hasModule, isHseRole } from '../utils/modules';
@@ -162,14 +163,17 @@ export function DashboardLayout() {
   // pompiste screens need (citernes, vehicles of each citerne) even before
   // those pages are opened — the service worker keeps these answers.
   const siteParams = useSiteParams();
+  const queryClient = useQueryClient();
   const warmKey = JSON.stringify([user?.id, siteParams]);
   useEffect(() => {
     if (!user) return;
     const quiet = () => undefined;
+    // Same query keys as BonsPage (utils/fuelQueries.ts): ONE download per
+    // citerne, shared by the page, instead of one here + one there.
     if (hasModule(user, 'bons'))
-      api
-        .get<{ id: number }[]>('/bons/tanks', { params: siteParams })
-        .then((r) => r.data.forEach((t) => api.get('/bons/vehicles', { params: { fuel_tank_id: t.id } }).catch(quiet)))
+      queryClient
+        .fetchQuery(bonTanksQuery<{ id: number }[]>(siteParams))
+        .then((tanks) => tanks.forEach((t) => void queryClient.prefetchQuery(bonVehiclesQuery(t.id))))
         .catch(quiet);
     if (hasModule(user, 'entrees_carburant')) api.get('/entrees/tanks', { params: siteParams }).catch(quiet);
     // eslint-disable-next-line react-hooks/exhaustive-deps
