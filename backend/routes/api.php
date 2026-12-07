@@ -225,10 +225,16 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // Détail citernes: each citerne line by line like its Excel sheet, + its replica export.
-    Route::middleware('module:consommation,bons')->group(function () {
+    // Its own session `detail_citernes` (ticked / unticked per account in Utilisateurs).
+    Route::middleware('module:detail_citernes')->group(function () {
         Route::get('/citernes/detail/tanks', [FuelTankDetailController::class, 'tanks']);
         Route::get('/citernes/detail', [FuelTankDetailController::class, 'index']);
         Route::get('/citernes/detail/export', [FuelTankDetailController::class, 'export']);
+        Route::put('/citernes/detail/reste', [FuelTankDetailController::class, 'correctReste']);
+        Route::delete('/citernes/detail/reste/{correction}', [FuelTankDetailController::class, 'removeResteCorrection']);
+    });
+    // A line's photos also open from the Global's "Bon" badge (Consommation).
+    Route::middleware('module:detail_citernes,consommation,bons')->group(function () {
         Route::get('/citernes/detail/lines/{fuelMovement}/attachments', [FuelTankDetailController::class, 'attachments']);
         Route::get('/citernes/detail/lines/{fuelMovement}/attachments/{source}/{id}', [FuelTankDetailController::class, 'attachment'])->whereIn('source', ['bon', 'livraison'])->whereNumber('id');
     });

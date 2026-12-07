@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import clsx from 'clsx';
-import { CalendarDays, Camera, ChevronLeft, ChevronRight, Container, Download, Gauge, Loader2, Paperclip, ReceiptText, Search, Truck, X } from 'lucide-react';
+import { CalendarDays, Camera, ChevronLeft, ChevronRight, Container, Download, Gauge, Loader2, Paperclip, Pencil, ReceiptText, Search, Truck, X } from 'lucide-react';
 import { LinePhotosModal } from '../components/LinePhotosModal';
 import { api, apiErrorMessage, downloadFile } from '../api/client';
 import { useSiteParams } from '../hooks/useSiteParams';
@@ -14,6 +14,8 @@ import { Button } from '../components/ui/Button';
 import { SearchInput } from '../components/ui/SearchInput';
 import { Pagination } from '../components/ui/Pagination';
 import { EmptyState, LoadingState } from '../components/ui/States';
+import { Modal } from '../components/ui/Modal';
+import { TextField } from '../components/ui/Field';
 
 /*
  * "Détail citernes": each citerne line by line, laid out exactly like its
@@ -35,6 +37,8 @@ interface DetailTank {
   date_from: string | null;
   date_to: string | null;
   last_serie: number | null;
+  /** What is left in the citerne now (every entrée − every sortie). */
+  reste: number;
 }
 
 interface DetailLine {
@@ -52,11 +56,18 @@ interface DetailLine {
   remark: string | null;
   serie_start: number | null;
   serie_end: number | null;
-  origin: 'import' | 'manual' | 'bon' | 'livraison';
+  /** 'transfert' = gasoil another citerne put into this (mobile) citerne. */
+  origin: 'import' | 'manual' | 'bon' | 'livraison' | 'transfert';
   attachments_count: number;
+  /** What is left in the citerne after this line. */
+  reste: number | null;
+  /** A Reste typed by hand on this line: the following lines continue from it. */
+  reste_correction: { id: number; reste: number; note: string | null; by: string | null; at: string | null } | null;
 }
 
 interface DetailPage {
+  /** A responsable / SuperAdmin may correct the Reste (never a pompiste). */
+  can_correct_reste: boolean;
   data: DetailLine[];
   current_page: number;
   last_page: number;
@@ -68,6 +79,8 @@ const STORAGE_KEY = 'detail-citerne';
 const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
 const n0 = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
 const fmt = (v: number | null | undefined) => (v === null || v === undefined ? '' : nf.format(v));
+const resteCls = (v: number | null | undefined) =>
+  v !== null && v !== undefined && v < 0 ? 'text-red-600 dark:text-red-400' : 'text-amber-800 dark:text-amber-300';
 const fmtDate = (d: string | null | undefined) => {
   if (!d) return '';
   const [y, m, day] = d.slice(0, 10).split('-');
@@ -84,6 +97,7 @@ function readStored(): number | null {
 }
 
 export default function DetailCiternesPage() {
+  const [correcting, setCorrecting] = useState<DetailLine | null>(null);
   const siteParams = useSiteParams();
   const { user } = useAuth();
   const phoneScreen = useIsPhone();
@@ -201,12 +215,13 @@ export default function DetailCiternesPage() {
           </div>
 
           {tank && (
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
               <Stat label="Citerne" value={tank.name} sub={tank.site?.name} />
-              <Stat label="Total entrées" value={`${nf.format(data?.totals.litres_in ?? tank.litres_in)} L`} sub={`${data?.totals.entries ?? tank.entries} livraison(s)`} tone="blue" />
+              <Stat label="Total entrées" value={`${nf.format(data?.totals.litres_in ?? tank.litres_in)} L`} sub={`${data?.totals.entries ?? tank.entries} entrée(s)`} tone="blue" />
               <Stat label="Total sorties" value={`${nf.format(data?.totals.litres_out ?? tank.litres_out)} L`} sub={`${data?.totals.exits ?? tank.exits} bon(s)`} tone="green" />
+              <Stat label="Reste dans la citerne" value={`${nf.format(tank.reste)} L`} sub="entrées − sorties" />
               <Stat label="Série actuelle" value={tank.last_serie === null ? '—' : nf.format(tank.last_serie)} sub={tank.bons ? `${tank.bons} bon(s) saisi(s) dans l'app` : undefined} />
-              <Stat label="Période" value={tank.date_from ? `Du ${fmtDate(tank.date_from)}` : '—'} sub={tank.date_to ? `au ${fmtDate(tank.date_to)}` : undefined} className="col-span-2 lg:col-span-1" />
+              <Stat label="Période" value={tank.date_from ? `Du ${fmtDate(tank.date_from)}` : '—'} sub={tank.date_to ? `au ${fmtDate(tank.date_to)}` : undefined} />
             </div>
           )}
 
@@ -238,7 +253,7 @@ export default function DetailCiternesPage() {
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
             <div className="relative overflow-x-auto">
               {linesQuery.isFetching && <div className="absolute inset-x-0 top-0 h-0.5 animate-pulse bg-orange-500" />}
-              <table className="w-full min-w-[1180px] border-collapse text-[13px]" style={{ fontFamily: '"Century Gothic", "Avenir Next", system-ui, sans-serif' }}>
+              <table className="w-full min-w-[1260px] border-collapse text-[13px]" style={{ fontFamily: '"Century Gothic", "Avenir Next", system-ui, sans-serif' }}>
                 <thead className="text-[12px] font-bold text-[#1F3864] dark:text-blue-200">
                   <tr>
                     <th className={th} />
@@ -246,6 +261,9 @@ export default function DetailCiternesPage() {
                     <th className={clsx(th, blue)} colSpan={7}>SORTIES</th>
                     <th className={clsx(th, blue)} rowSpan={2}>SERIE DEPART</th>
                     <th className={clsx(th, blue)} rowSpan={2}>SERIE FIN</th>
+                    <th className={clsx(th, 'bg-amber-100 dark:bg-amber-500/15')} rowSpan={2} title="Litres restant dans la citerne après cette ligne : chaque entrée ajoute, chaque sortie enlève">
+                      RESTE
+                    </th>
                     <th className={clsx(th, 'bg-slate-50 dark:bg-slate-800/60')} rowSpan={2} title="Photos du bon / de la livraison (dans l'app seulement, pas dans l'Excel)">
                       Photos
                     </th>
@@ -271,6 +289,11 @@ export default function DetailCiternesPage() {
                               <ReceiptText size={10} /> Bon{l.attachments_count > 0 && <Paperclip size={9} />}
                             </span>
                           )}
+                          {l.origin === 'transfert' && (
+                            <span title="Gasoil reçu d'une autre citerne (sa sortie vers cette citerne)" className="rounded bg-violet-100 px-1 text-[10px] font-semibold text-violet-700 dark:bg-violet-500/15 dark:text-violet-400">
+                              Transfert
+                            </span>
+                          )}
                           {l.origin === 'manual' && <span className="rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-400">Manuel</span>}
                           {l.origin === 'livraison' && (
                             <span title={l.attachments_count ? `Livraison saisie par le pompiste · ${l.attachments_count} photo(s)` : 'Livraison de l’inventaire (Entrées carburant)'} className="rounded bg-sky-100 px-1 text-[10px] font-semibold text-sky-700 dark:bg-sky-500/15 dark:text-sky-400">
@@ -287,6 +310,28 @@ export default function DetailCiternesPage() {
                       <td className={clsx(td, 'max-w-[260px] truncate')} title={l.remark ?? undefined}>{l.remark}</td>
                       <td className={clsx(td, 'tabular-nums text-[#3A3838] dark:text-slate-300')}>{l.serie_start === null ? '' : n0.format(l.serie_start)}</td>
                       <td className={clsx(td, 'tabular-nums text-[#3A3838] dark:text-slate-300')}>{l.serie_end === null ? '' : n0.format(l.serie_end)}</td>
+                      <td className={clsx(td, 'group/reste bg-amber-50/70 font-bold tabular-nums dark:bg-amber-500/5', resteCls(l.reste))}>
+                        <span className="inline-flex items-center gap-1">
+                          {l.reste_correction && (
+                            <span
+                              title={`Reste corrigé à la main${l.reste_correction.by ? ` par ${l.reste_correction.by}` : ''}${l.reste_correction.note ? ` — ${l.reste_correction.note}` : ''}. Les lignes suivantes partent de cette valeur.`}
+                              className="rounded bg-violet-100 px-1 text-[10px] font-semibold text-violet-700 dark:bg-violet-500/15 dark:text-violet-400"
+                            >
+                              corrigé
+                            </span>
+                          )}
+                          {fmt(l.reste)}
+                          {data?.can_correct_reste && (
+                            <button
+                              onClick={() => setCorrecting(l)}
+                              title="Corriger le reste après cette ligne"
+                              className={clsx('rounded p-0.5 text-slate-400 hover:bg-amber-100 hover:text-amber-700 dark:hover:bg-amber-500/20 dark:hover:text-amber-300', !l.reste_correction && 'opacity-0 group-hover/reste:opacity-100 focus:opacity-100')}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                          )}
+                        </span>
+                      </td>
                       <td className={clsx(td, 'py-0.5')}>{l.attachments_count > 0 && <PhotosButton line={l} compact />}</td>
                     </tr>
                   ))}
@@ -297,6 +342,7 @@ export default function DetailCiternesPage() {
             </div>
             {data && <Pagination page={data.current_page} lastPage={data.last_page} total={data.total} onPageChange={setPage} />}
           </div>
+          {tank && correcting && <ResteModal tankId={tank.id} line={correcting} onClose={() => setCorrecting(null)} />}
           <p className="text-xs text-slate-400 dark:text-slate-500">
             Les plus récentes en haut. Le fichier Excel exporté garde l'ordre du fichier d'origine (du plus ancien au plus récent) et reprend les filtres affichés.
           </p>
@@ -387,6 +433,8 @@ function PhoneDetail({
   // Newest first (order=desc): what the pompiste just served is at the top.
   const lines = query.data?.data ?? [];
   const totals = query.data?.totals;
+  const [correcting, setCorrecting] = useState<DetailLine | null>(null);
+  const onCorrect = query.data?.can_correct_reste ? setCorrecting : undefined;
 
   const download = async () => {
     if (!tank) return;
@@ -439,6 +487,8 @@ function PhoneDetail({
         </div>
         <div className="mt-2 text-xs uppercase tracking-wide text-slate-400">Série actuelle de la pompe</div>
         <div className="font-mono text-3xl font-bold tracking-tight">{tank.last_serie === null ? '—' : nf.format(tank.last_serie)}</div>
+        <div className="mt-2 text-xs uppercase tracking-wide text-slate-400">Reste dans la citerne</div>
+        <div className={clsx('text-2xl font-bold', tank.reste < 0 ? 'text-red-400' : 'text-amber-300')}>{nf.format(tank.reste)} L</div>
       </div>
 
       {/* 3. The day: big arrows, tap the date to pick another one. */}
@@ -517,10 +567,11 @@ function PhoneDetail({
       ) : (
         <ul className={clsx('space-y-2 transition-opacity', query.isFetching && 'opacity-60')}>
           {lines.map((l) => (
-            <PhoneLine key={`${l.id}-${l.entry_id ?? ''}`} line={l} showDate={searching} />
+            <PhoneLine key={`${l.id}-${l.entry_id ?? ''}`} line={l} showDate={searching} onCorrect={onCorrect} />
           ))}
         </ul>
       )}
+      {correcting && <ResteModal tankId={tank.id} line={correcting} onClose={() => setCorrecting(null)} />}
 
       {/* 7. One big download button, always at hand. */}
       <div
@@ -542,10 +593,10 @@ function PhoneDetail({
 const dayBtn =
   'flex w-16 shrink-0 items-center justify-center rounded-2xl border-2 border-slate-200 bg-white text-slate-700 active:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:active:bg-slate-800';
 
-function PhoneLine({ line: l, showDate }: { line: DetailLine; showDate: boolean }) {
+function PhoneLine({ line: l, showDate, onCorrect }: { line: DetailLine; showDate: boolean; onCorrect?: (l: DetailLine) => void }) {
   const delivery = l.entry_qty !== null && (
     <div className="flex items-center justify-between gap-2 rounded-xl bg-sky-100 px-3 py-2 text-sky-900 dark:bg-sky-500/15 dark:text-sky-200">
-      <span className="text-base font-semibold">Livraison{l.supplier ? ` · ${l.supplier}` : ''}</span>
+      <span className="text-base font-semibold">{l.origin === 'transfert' ? 'Transfert' : 'Livraison'}{l.supplier ? ` · ${l.supplier}` : ''}</span>
       <span className="text-lg font-bold">+{nf.format(l.entry_qty)} L</span>
     </div>
   );
@@ -565,6 +616,9 @@ function PhoneLine({ line: l, showDate }: { line: DetailLine; showDate: boolean 
           )}
           {l.origin === 'manual' && (
             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-400">Ajouté à la main</span>
+          )}
+          {l.origin === 'transfert' && (
+            <span className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-700 dark:bg-violet-500/15 dark:text-violet-400">Transfert reçu</span>
           )}
           {l.origin === 'livraison' && (
             <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700 dark:bg-sky-500/15 dark:text-sky-400">Livraison</span>
@@ -607,6 +661,22 @@ function PhoneLine({ line: l, showDate }: { line: DetailLine; showDate: boolean 
               </dd>
             </div>
           </dl>
+        </div>
+      )}
+      {l.reste !== null && (
+        <div className="mt-2 flex items-center justify-between rounded-xl bg-amber-50 px-3 py-2 dark:bg-amber-500/10">
+          <span className="text-sm text-amber-900 dark:text-amber-200">
+            Reste dans la citerne
+            {l.reste_correction && <span className="ml-1 rounded bg-violet-100 px-1 text-[11px] font-semibold text-violet-700 dark:bg-violet-500/15 dark:text-violet-400">corrigé</span>}
+          </span>
+          <span className="flex items-center gap-2">
+            <span className={clsx('text-lg font-bold', resteCls(l.reste))}>{nf.format(l.reste)} L</span>
+            {onCorrect && (
+              <button onClick={() => onCorrect(l)} aria-label="Corriger le reste" className="rounded-lg bg-white p-1.5 text-amber-700 shadow-sm active:bg-amber-100 dark:bg-slate-900 dark:text-amber-300">
+                <Pencil size={16} />
+              </button>
+            )}
+          </span>
         </div>
       )}
       {l.remark && <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">{l.remark}</p>}
@@ -656,5 +726,76 @@ function PhotosButton({ line: l, compact = false }: { line: DetailLine; compact?
         />
       )}
     </>
+  );
+}
+
+/**
+ * Correct the Reste after one line (e.g. the stock measured with the gauge
+ * that day): every following line continues from this value. Removing the
+ * correction goes back to the computed Reste.
+ */
+function ResteModal({ tankId, line, onClose }: { tankId: number; line: DetailLine; onClose: () => void }) {
+  const qc = useQueryClient();
+  const existing = line.reste_correction;
+  const [value, setValue] = useState(String(existing?.reste ?? line.reste ?? ''));
+  const [note, setNote] = useState(existing?.note ?? '');
+  const refresh = () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('citerne-detail') });
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.put('/citernes/detail/reste', {
+        fuel_tank_id: tankId,
+        fuel_movement_id: line.id,
+        reste: Number(value.replace(/\s/g, '').replace(',', '.')),
+        note: note.trim() || null,
+      }),
+    onSuccess: () => {
+      toast.success('Reste corrigé : les lignes suivantes sont recalculées.');
+      refresh();
+      onClose();
+    },
+    onError: (e) => toast.error(apiErrorMessage(e)),
+  });
+  const remove = useMutation({
+    mutationFn: () => api.delete(`/citernes/detail/reste/${existing!.id}`),
+    onSuccess: () => {
+      toast.success('Correction supprimée : le reste est recalculé.');
+      refresh();
+      onClose();
+    },
+    onError: (e) => toast.error(apiErrorMessage(e)),
+  });
+  const parsed = Number(value.replace(/\s/g, '').replace(',', '.'));
+  const valid = value.trim() !== '' && Number.isFinite(parsed);
+  const what = line.exit_qty !== null ? `sortie de ${nf.format(line.exit_qty)} L${line.code ? ` (${line.code})` : ''}` : `entrée de ${nf.format(line.entry_qty ?? 0)} L`;
+
+  return (
+    <Modal open onClose={onClose} title="Corriger le reste">
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          Ligne du <b>{fmtDate(line.date)}</b>{line.time ? ` à ${line.time.slice(0, 5)}` : ''} — {what}
+          {line.bon_number ? `, bon ${line.bon_number}` : ''}.
+        </p>
+        <div className="rounded-lg bg-slate-50 px-3 py-2 text-sm dark:bg-slate-800/60">
+          Reste {existing ? 'actuel' : 'calculé'} : <b className={resteCls(line.reste)}>{fmt(line.reste)} L</b>
+        </div>
+        <TextField label="Reste réel après cette ligne (L)" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
+        <TextField label="Remarque (facultatif)" placeholder="Ex. : jaugeage du matin" maxLength={255} value={note} onChange={(e) => setNote(e.target.value)} />
+        <p className="text-xs text-slate-500 dark:text-slate-400">Toutes les lignes suivantes repartent de cette valeur (entrées ajoutées, sorties enlevées).</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          {existing && (
+            <Button variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending || save.isPending}>
+              Supprimer la correction
+            </Button>
+          )}
+          <Button variant="secondary" onClick={onClose}>
+            Annuler
+          </Button>
+          <Button onClick={() => save.mutate()} disabled={!valid || save.isPending || remove.isPending}>
+            {save.isPending ? 'Enregistrement…' : 'Enregistrer'}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

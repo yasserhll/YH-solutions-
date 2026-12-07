@@ -45,6 +45,7 @@ export type ModuleKey =
   | 'consommation'
   | 'bons'
   | 'entrees_carburant'
+  | 'detail_citernes'
   | 'materiel'
   | 'affectation_materiel'
   | 'personnel'

@@ -72,7 +72,7 @@ export default function GasoilDashboard() {
     '/consommation?' + new URLSearchParams({ tab: 'global', du: from, au: to, ...extra }).toString();
   const detailLink = (tankId: number, extra: Record<string, string> = {}) =>
     '/detail-citernes?' + new URLSearchParams({ citerne: String(tankId), ...extra }).toString();
-  const canDetail = hasModule(user, 'consommation') || hasModule(user, 'bons');
+  const canDetail = hasModule(user, 'detail_citernes');
 
   const daily = useMemo(() => {
     if (!s) return [];

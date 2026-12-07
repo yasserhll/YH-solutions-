@@ -305,7 +305,7 @@ export default function App() {
                   <Route
                     path="/detail-citernes"
                     element={
-                      <RequireModule module={['consommation', 'bons']}>
+                      <RequireModule module="detail_citernes">
                         <DetailCiternesPage />
                       </RequireModule>
                     }
