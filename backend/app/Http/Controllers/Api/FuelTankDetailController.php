@@ -248,7 +248,10 @@ class FuelTankDetailController extends Controller
     {
         $cols = ['id', 'type', 'date', 'time', 'quantity', 'supplier', 'bon_number', 'vehicle_code', 'odometer',
             'serie_start', 'serie_end', 'remark', 'origin', 'source_row', 'plate_label'];
-        $own = DB::table('fuel_movements')->select($cols)->where('fuel_tank_id', $tank->id);
+        $own = DB::table('fuel_movements as fm')
+            ->select(array_map(fn ($c) => 'fm.'.$c, $cols))
+            ->selectRaw($this->sortSerieSql('fm'), [$tank->id])
+            ->where('fm.fuel_tank_id', $tank->id);
 
         $number = $this->tankNumber($tank);
         if ($number === null) {
@@ -267,7 +270,8 @@ class FuelTankDetailController extends Controller
                 'x.bon_number', DB::raw('NULL as vehicle_code'), DB::raw('NULL as odometer'), DB::raw('NULL as serie_start'),
                 DB::raw('NULL as serie_end'),
                 DB::raw("CONCAT('Transfert depuis ', src.name, CASE WHEN x.bon_number IS NULL OR x.bon_number = '' THEN '' ELSE CONCAT(' · bon ', x.bon_number) END) as remark"),
-                DB::raw("'transfert' as origin"), DB::raw('NULL as source_row'), DB::raw('NULL as plate_label'));
+                DB::raw("'transfert' as origin"), DB::raw('NULL as source_row'), DB::raw('NULL as plate_label'))
+            ->selectRaw($this->sortSerieSql('x', false), [$tank->id]);
 
         return $own->unionAll($incoming);
     }
@@ -478,9 +482,30 @@ class FuelTankDetailController extends Controller
     }
 
     /**
-     * Day by day; a delivery / transfer without séries opens its day (the
-     * gasoil is received before it is served, so the Reste never dips below
-     * zero in the middle of the day); then the pump index, the hour, the id.
+     * The pump index a line is sorted on (`sort_serie`). A line with séries
+     * uses its série départ. A line WITHOUT séries (livraison, transfert
+     * reçu) takes its place by its HOUR among that day's sorties (user's
+     * rule, 2026-12-08): just before the first sortie of the same day served
+     * after it (by série), at the end of the day when none was, at the start
+     * when it has no hour. Needs the citerne's id as binding.
+     */
+    protected function sortSerieSql(string $alias, bool $ownSeries = true): string
+    {
+        // A transfer received keeps no série here (its séries are the SOURCE citerne's pump).
+        $own = $ownSeries ? "WHEN {$alias}.serie_start IS NOT NULL THEN {$alias}.serie_start" : '';
+
+        return "CASE {$own}
+            WHEN {$alias}.time IS NULL THEN -1
+            ELSE COALESCE((SELECT MIN(s.serie_start) FROM fuel_movements s
+                WHERE s.fuel_tank_id = ? AND s.date = {$alias}.date AND s.serie_start IS NOT NULL AND s.time > {$alias}.time), 999999999999)
+            END as sort_serie";
+    }
+
+    /**
+     * Day by day, then the pump index (`sort_serie`: a line without séries
+     * sits at its hour among the sorties); on a tie the line without séries
+     * comes first (received before the next sortie is served), then the
+     * hour, the id.
      */
     protected function applyOrder(Builder $query, bool $newestFirst = false): Builder
     {
@@ -488,9 +513,8 @@ class FuelTankDetailController extends Controller
 
         return $query
             ->orderBy('m.date', $dir)
-            ->orderByRaw("(m.type = 'entry' AND m.serie_start IS NULL) ".($newestFirst ? 'asc' : 'desc'))
-            ->orderByRaw('m.serie_start IS NULL '.$dir)
-            ->orderBy('m.serie_start', $dir)
+            ->orderBy('m.sort_serie', $dir)
+            ->orderByRaw('m.serie_start IS NULL '.($newestFirst ? 'asc' : 'desc'))
             ->orderByRaw("COALESCE(m.time, '00:00:00') ".$dir)
             ->orderBy('m.id', $dir);
     }
