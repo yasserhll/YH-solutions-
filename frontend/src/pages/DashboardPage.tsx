@@ -48,7 +48,7 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6">
       {canGasoil && (
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900" role="tablist" aria-label="Tableau de bord">
+        <div className="flex w-full rounded-xl border border-slate-200 bg-white p-1 sm:inline-flex sm:w-auto dark:border-slate-800 dark:bg-slate-900" role="tablist" aria-label="Tableau de bord">
           {([
             ['rh', 'RH & personnel', Users],
             ['gasoil', 'Gasoil', Fuel],
@@ -59,7 +59,7 @@ export default function DashboardPage() {
               aria-selected={view === key}
               onClick={() => choose(key)}
               className={clsx(
-                'flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition',
+                'flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition sm:flex-none',
                 view === key
                   ? key === 'gasoil'
                     ? 'bg-orange-500 text-white shadow-sm'

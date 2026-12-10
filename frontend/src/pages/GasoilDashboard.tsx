@@ -8,6 +8,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, CircleSlash, Container, Fuel,
 import { Area, AreaChart, Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, apiErrorMessage } from '../api/client';
 import { useFuelSite } from '../hooks/useFuelSite';
+import { useIsPhone } from '../hooks/useIsPhone';
 import { useAuth } from '../contexts/AuthContext';
 import { hasModule } from '../utils/modules';
 import { EmptyState, LoadingState } from '../components/ui/States';
@@ -29,6 +30,8 @@ import type { FuelGlobalPage, FuelUnit } from '../types';
  */
 
 const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
+/** Short axis numbers on a phone: 12 k, 1,2 M. */
+const short = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 });
 const df = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const frDate = (d: string | null | undefined) => (d ? d.slice(0, 10).split('-').reverse().join('/') : '');
@@ -99,7 +102,7 @@ export default function GasoilDashboard() {
     <div className="space-y-5">
       {/* Month ‹ › + the site. */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
           <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200" aria-label="Mois précédent">
             <ChevronLeft size={18} />
           </button>
@@ -113,9 +116,9 @@ export default function GasoilDashboard() {
           >
             <ChevronRight size={18} />
           </button>
-          <span className="ml-2 text-sm text-slate-400">{rangeLabel(from, to, month === thisMonth)}</span>
+          <span className="w-full text-xs text-slate-400 sm:ml-2 sm:w-auto sm:text-sm">{rangeLabel(from, to, month === thisMonth)}</span>
         </div>
-        <div className="min-w-0">{sitePicker}</div>
+        <div className="w-full min-w-0 sm:w-auto">{sitePicker}</div>
       </div>
 
       {dash.isError ? (
@@ -146,11 +149,11 @@ export default function GasoilDashboard() {
                   />
                 ))}
               </div>
-              <div className="flex flex-wrap gap-x-5 gap-y-1 border-t border-slate-200 px-4 py-2.5 text-xs text-slate-400 dark:border-slate-800">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-200 px-4 py-2.5 text-xs text-slate-400 dark:border-slate-800">
                 <LegendDash color="#ef4444" dash="3 3" label="livraison / transfert reçu" />
                 <LegendDash color="#94a3b8" dash="6 4" label="niveau après la dernière livraison" />
                 <LegendDash color="#ef4444" dash="1 3" label={`seuil bas ${Math.round(d.low_share * 100)} %`} />
-                <span className="ml-auto">Niveau = reste calculé (Détail citernes), corrections comprises</span>
+                <span className="w-full sm:ml-auto sm:w-auto">Niveau = reste calculé (Détail citernes), corrections comprises</span>
               </div>
             </section>
           )}
@@ -290,7 +293,7 @@ export default function GasoilDashboard() {
                   {data.data.map((r) => (
                     <li key={r.id}>
                       <Row to={canDetail ? detailLink(r.fuel_tank_id, { du: r.date, au: r.date, q: r.bon_number || r.code || '' }) : globalLink({ du: r.date, au: r.date, q: r.code ?? '' })}>
-                        <span className="w-20 shrink-0 text-xs text-slate-400">
+                        <span className="w-14 shrink-0 text-xs text-slate-400 sm:w-20">
                           {frDate(r.date)}
                           <br />
                           {r.time?.slice(0, 5)}
@@ -329,7 +332,7 @@ function monthName(month: string) {
 
 function Section({ title, hint, link, children }: { title: string; hint?: string; link?: { to: string; label: string }; children: ReactNode }) {
   return (
-    <section className={clsx(card, 'p-4')}>
+    <section className={clsx(card, 'p-3 sm:p-4')}>
       <div className="mb-3 flex items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200">{title}</h3>
@@ -348,7 +351,7 @@ function Section({ title, hint, link, children }: { title: string; hint?: string
 
 function Row({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} className="flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-slate-50 dark:hover:bg-slate-800/60">
+    <Link to={to} className="flex items-center gap-2.5 rounded-lg px-1.5 py-2 sm:gap-3 sm:px-2 transition hover:bg-slate-50 dark:hover:bg-slate-800/60">
       {children}
     </Link>
   );
@@ -456,15 +459,15 @@ function TankCell({ tank, dash, odd, last, to, onCapacity }: { tank: DashTank; d
   const entryDay = entry ? new Date(entry.date + 'T00:00:00').toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '') : '';
 
   const head = (
-    <div className="flex items-start gap-4">
-      <TankGauge share={share} low={low} className="w-36 shrink-0 sm:w-44" />
+    <div className="flex items-start gap-3 sm:gap-4">
+      <TankGauge share={share} low={low} className="w-24 shrink-0 sm:w-36 xl:w-44" />
       <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-col gap-0.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
           <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{tank.name}</h3>
-          {tank.last_line_at && <span className="shrink-0 text-xs text-slate-400">relevé {frDateTime(tank.last_line_at)}</span>}
+          {tank.last_line_at && <span className="shrink-0 text-[11px] text-slate-400 sm:text-xs">relevé {frDateTime(tank.last_line_at)}</span>}
         </div>
         <p className="mt-1 flex items-baseline gap-2">
-          <span className={clsx('text-2xl font-bold tabular-nums', tank.level < 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-slate-100')}>{nf.format(tank.level)} L</span>
+          <span className={clsx('text-xl font-bold tabular-nums sm:text-2xl', tank.level < 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-slate-100')}>{nf.format(tank.level)} L</span>
           {share !== null && <span className={clsx('text-sm font-semibold', low ? 'text-red-500' : 'text-emerald-500')}>{Math.max(0, Math.round(share * 100))} %</span>}
         </p>
         <p className="text-xs text-slate-400">
@@ -497,7 +500,7 @@ function TankCell({ tank, dash, odd, last, to, onCapacity }: { tank: DashTank; d
           )}
         </p>
         {entry && (
-          <p className="mt-0.5 truncate text-xs text-slate-400">
+          <p className="mt-0.5 text-xs text-slate-400 sm:truncate">
             {entry.origin === 'transfert' ? 'Transfert' : 'Livraison'} {entryDay} {frDate(entry.date).slice(0, 5)} · <span className="font-semibold text-slate-700 dark:text-slate-200">{nf.format(entry.litres)} L</span> reçus
             {entry.supplier && ` · ${entry.supplier}`}
           </p>
@@ -508,7 +511,7 @@ function TankCell({ tank, dash, odd, last, to, onCapacity }: { tank: DashTank; d
   );
 
   return (
-    <div className={clsx('border-slate-200 p-4 dark:border-slate-800', odd && 'lg:border-l', !last && 'border-b', last && odd && 'lg:border-b-0')}>
+    <div className={clsx('border-slate-200 p-3 sm:p-4 dark:border-slate-800', odd && 'lg:border-l', !last && 'border-b', last && odd && 'lg:border-b-0')}>
       {to ? (
         <Link to={to} className="block rounded-lg transition hover:opacity-90" title="Ouvrir le détail de la citerne">
           {head}
@@ -575,17 +578,17 @@ function TankCurve({ tank, dash }: { tank: DashTank; dash: FuelDashboard }) {
 function Kpi({ to, icon: Icon = Gauge, label, value, unit, hint, danger }: { to: string | null; icon?: LucideIcon; label: string; value: string; unit?: string; hint: ReactNode; danger?: boolean }) {
   const body = (
     <>
-      <span className="flex items-center gap-1.5 text-sm text-slate-500 dark:text-slate-400">
-        <Icon size={14} /> {label}
+      <span className="flex items-center gap-1.5 text-xs text-slate-500 sm:text-sm dark:text-slate-400">
+        <Icon size={14} className="shrink-0" /> {label}
       </span>
       <span className="mt-1.5 block">
-        <span className={clsx('text-3xl font-bold tabular-nums', danger ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-slate-100')}>{value}</span>
-        {unit && <span className="ml-1 text-base font-semibold text-slate-400">{unit}</span>}
+        <span className={clsx('break-words text-2xl font-bold tabular-nums sm:text-3xl', danger ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-slate-100')}>{value}</span>
+        {unit && <span className="ml-1 text-sm font-semibold text-slate-400 sm:text-base">{unit}</span>}
       </span>
-      <span className="mt-1.5 block text-xs leading-relaxed text-slate-400">{hint}</span>
+      <span className="mt-1.5 block break-words text-[11px] leading-relaxed text-slate-400 sm:text-xs">{hint}</span>
     </>
   );
-  const cls = 'block border-b border-slate-200 p-4 last:border-b-0 dark:border-slate-800 lg:border-b-0 [&:nth-child(odd)]:border-r lg:[&:nth-child(odd)]:border-r-0';
+  const cls = 'block min-w-0 border-b border-slate-200 p-3 sm:p-4 last:border-b-0 dark:border-slate-800 lg:border-b-0 [&:nth-child(odd)]:border-r lg:[&:nth-child(odd)]:border-r-0';
   return to ? (
     <Link to={to} className={clsx(cls, 'transition hover:bg-slate-50 dark:hover:bg-slate-800/40')}>
       {body}
@@ -600,13 +603,14 @@ function DailyChart({ dash, siteName, onDay }: { dash: FuelDashboard; siteName: 
   const data = dash.daily.map((x) => ({ ...x, label: String(Number(x.date.slice(8, 10))) }));
   const lastPast = data.filter((x) => x.consumed !== null).at(-1)?.label;
   const lastDay = data.at(-1)?.label;
+  const phone = useIsPhone();
   return (
-    <section className={clsx(card, 'p-4')}>
+    <section className={clsx(card, 'p-3 sm:p-4')}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-800 dark:text-slate-200">
           <Gauge size={14} /> Jour par jour{siteName && ` à ${siteName}`}
         </h3>
-        <span className="flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-sm bg-blue-500" /> Consommé par jour
           </span>
@@ -615,14 +619,15 @@ function DailyChart({ dash, siteName, onDay }: { dash: FuelDashboard; siteName: 
           </span>
         </span>
       </div>
-      <div className="h-64">
+      <div className="h-56 sm:h-64">
         <ResponsiveContainer>
-          <ComposedChart data={data} margin={{ top: 8, right: 8, left: -4, bottom: 0 }}>
+          <ComposedChart data={data} margin={{ top: 8, right: phone ? 4 : 8, left: phone ? -8 : -4, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#94a3b833" />
-            <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} interval={0} />
+            <XAxis dataKey="label" tick={{ fontSize: phone ? 10 : 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} interval={phone ? 'preserveStartEnd' : 0} minTickGap={phone ? 6 : 0} />
             {/* Two scales: litres consumed (left) and stock (right) are of very different sizes. */}
-            <YAxis yAxisId="c" tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} tickFormatter={(v) => nf.format(v)} width={56} />
-            <YAxis yAxisId="s" orientation="right" tick={{ fontSize: 11, fill: '#f97316' }} tickLine={false} axisLine={false} tickFormatter={(v) => nf.format(v)} width={64} />
+            <YAxis yAxisId="c" tick={{ fontSize: phone ? 10 : 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} tickFormatter={(v) => (phone ? short : nf).format(v)} width={phone ? 38 : 56} />
+            {/* On a phone the stock scale is hidden (no room for it): its values stay in the tooltip. */}
+            <YAxis yAxisId="s" orientation="right" hide={phone} tick={{ fontSize: 11, fill: '#f97316' }} tickLine={false} axisLine={false} tickFormatter={(v) => nf.format(v)} width={64} />
             {lastPast && lastDay && lastPast !== lastDay && (
               <ReferenceArea yAxisId="c" x1={String(Number(lastPast) + 1)} x2={lastDay} fill="#94a3b8" fillOpacity={0.08} ifOverflow="extendDomain" />
             )}
@@ -637,7 +642,7 @@ function DailyChart({ dash, siteName, onDay }: { dash: FuelDashboard; siteName: 
               dataKey="consumed"
               fill="#3b82f6"
               radius={[3, 3, 0, 0]}
-              maxBarSize={26}
+              maxBarSize={phone ? 14 : 26}
               cursor="pointer"
               onClick={(x) => {
                 const day = (x as unknown as { payload?: { date?: string } }).payload?.date;
