@@ -112,6 +112,26 @@ export default function DetailCiternesPage() {
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
 
+  // One click on "Effacer les filtres" cancels every filter at once (user's rule, 2026-12-10):
+  // search, both dates, Entrées/Sorties — and the dashboard's deep-link params, so a reload doesn't bring them back.
+  const filtered = search.trim() !== '' || dateFrom !== '' || dateTo !== '' || type !== '';
+  const clearFilters = () => {
+    setSearch('');
+    setDateFrom('');
+    setDateTo('');
+    setType('');
+    setPage(1);
+    setParams(
+      (p) => {
+        p.delete('du');
+        p.delete('au');
+        p.delete('q');
+        return p;
+      },
+      { replace: true },
+    );
+  };
+
   const tanksQuery = useQuery({
     queryKey: ['citerne-detail-tanks', siteParams],
     queryFn: () => api.get<DetailTank[]>('/citernes/detail/tanks', { params: siteParams }).then((r) => r.data),
@@ -248,6 +268,16 @@ export default function DetailCiternesPage() {
                 </button>
               ))}
             </div>
+            {filtered && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                title="Annuler la recherche, les dates et le type"
+                className="inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 text-sm font-medium text-red-600 transition hover:bg-red-100 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20"
+              >
+                <X size={16} /> Effacer les filtres
+              </button>
+            )}
           </div>
 
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -551,6 +581,18 @@ function PhoneDetail({
         )}
       </div>
       {searching && <p className="px-1 text-sm text-slate-500 dark:text-slate-400">Résultats sur tous les jours (les plus récents en haut).</p>}
+      {(searching || type !== '') && (
+        <button
+          type="button"
+          onClick={() => {
+            setSearch('');
+            setType('');
+          }}
+          className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-red-200 bg-red-50 text-base font-semibold text-red-600 active:bg-red-100 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400"
+        >
+          <X size={20} /> Effacer les filtres
+        </button>
+      )}
 
       {/* 6. The lines. */}
       {query.isLoading ? (

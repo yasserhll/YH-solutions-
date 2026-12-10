@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AssignmentController;
 use App\Http\Controllers\Api\AttendanceController;
 use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\FuelBonController;
+use App\Http\Controllers\Api\FuelDashboardController;
 use App\Http\Controllers\Api\FuelTankDetailController;
 use App\Http\Controllers\Api\FuelDeliveryController;
 use App\Http\Controllers\Api\ContractController;
@@ -259,6 +260,8 @@ Route::middleware('auth:sanctum')->group(function () {
     // (Excel imports, site-scoped) and the automatically-built Global view.
     Route::middleware('module:consommation')->group(function () {
         Route::get('/fuel/global', [FuelGlobalController::class, 'index']);
+        Route::get('/fuel/dashboard', [FuelDashboardController::class, 'show']);
+        Route::put('/fuel/dashboard/tanks/{fuelTank}/capacity', [FuelDashboardController::class, 'updateCapacity']);
         Route::get('/fuel/global/export', [FuelGlobalController::class, 'export']);
         Route::get('/fuel/tanks', [FuelTankController::class, 'index']);
         Route::post('/fuel/tanks/import', [FuelTankController::class, 'import']);

@@ -29,7 +29,7 @@ import {
 import { api, apiErrorMessage, isQueuedOffline } from '../api/client';
 import { preparePhotos, previewFor, releasePhotos, type PickedPhoto } from '../utils/photos';
 import { bonDraftId, deleteDraft, loadDraft, saveDraft, type BonDraft } from '../utils/formDraft';
-import { bonTanksQuery, bonVehiclesQuery, invalidateFuelScreens } from '../utils/fuelQueries';
+import { bonTanksQuery, bonVehiclesQuery, invalidateFuelScreens, serieChainMessage } from '../utils/fuelQueries';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useAuth } from '../contexts/AuthContext';
 import { useIsPhone } from '../hooks/useIsPhone';
@@ -1114,6 +1114,8 @@ function BonForm({
       const warning = (res.data as { warning?: string | null } | undefined)?.warning;
       if (warning) toast(warning, { icon: '⚠️', duration: 9000 });
       else if (!isQueuedOffline(res)) toast.success(bon ? 'Bon modifié' : 'Bon enregistré');
+      const chain = serieChainMessage(res.data);
+      if (chain) toast.success(chain, { duration: 7000 });
       invalidateFuelScreens(queryClient);
       closeForm();
     },

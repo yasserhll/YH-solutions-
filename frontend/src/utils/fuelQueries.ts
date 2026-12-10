@@ -32,3 +32,15 @@ export const bonVehiclesQuery = <T,>(tankId: number | null | undefined) => ({
   queryFn: () => api.get<T>('/bons/vehicles', { params: { fuel_tank_id: tankId } }).then((r) => r.data),
   staleTime: 5 * 60_000,
 });
+
+/**
+ * What the server says after a série was corrected: the lines served after
+ * it were moved onto the new série fin (FuelSerieChain). Null when nothing moved.
+ */
+export function serieChainMessage(data: unknown): string | null {
+  const chain = (data as { chain?: { count: number; stopped_at_import: boolean } } | undefined)?.chain;
+  if (!chain || (!chain.count && !chain.stopped_at_import)) return null;
+  const moved = chain.count === 1 ? '1 ligne suivante corrigée' : `${chain.count} lignes suivantes corrigées`;
+  const stop = chain.stopped_at_import ? ' — arrêt sur une ligne importée du fichier Excel (à corriger depuis le Global).' : '.';
+  return chain.count ? `Séries recalées : ${moved}${stop}` : `Séries : la ligne suivante vient du fichier Excel, corrigez-la depuis le Global.`;
+}

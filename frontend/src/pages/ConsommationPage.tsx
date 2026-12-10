@@ -58,7 +58,7 @@ import type {
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { LinePhotosModal } from '../components/LinePhotosModal';
-import { invalidateFuelScreens } from '../utils/fuelQueries';
+import { invalidateFuelScreens, serieChainMessage } from '../utils/fuelQueries';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { SearchInput } from '../components/ui/SearchInput';
 import { Pagination } from '../components/ui/Pagination';
@@ -838,8 +838,10 @@ function MovementFormModal({ row, tanks, defaultTankId, truckUnit, onClose }: { 
       };
       return row ? api.put(`/fuel/movements/${row.id}`, payload) : api.post('/fuel/movements', payload);
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       toast.success(row ? 'Ligne modifiée — consommations recalculées.' : 'Sortie ajoutée au global.');
+      const chain = serieChainMessage(res.data);
+      if (chain) toast.success(chain, { duration: 7000 });
       invalidateFuelScreens(queryClient);
       onClose();
     },

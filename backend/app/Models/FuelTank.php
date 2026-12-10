@@ -24,7 +24,7 @@ use Illuminate\Support\Facades\DB;
  */
 class FuelTank extends Model
 {
-    protected $fillable = ['site_id', 'name', 'last_import_file', 'last_imported_at', 'last_imported_by'];
+    protected $fillable = ['site_id', 'name', 'capacity', 'last_import_file', 'last_imported_at', 'last_imported_by'];
 
     protected function casts(): array
     {

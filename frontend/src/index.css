@@ -151,3 +151,21 @@ html.dark ::-webkit-scrollbar-thumb {
     animation: none;
   }
 }
+
+/* Dashboard → Gasoil: the gasoil in each citerne moves like a liquid. */
+@keyframes fuel-wave {
+  from { transform: translateX(0); }
+  to { transform: translateX(-200px); }
+}
+@keyframes fuel-glint {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 0.55; }
+}
+.fuel-wave { animation: fuel-wave 3.2s linear infinite; }
+.fuel-wave-slow { animation: fuel-wave 5.5s linear infinite reverse; }
+.fuel-glint { animation: fuel-glint 2.6s ease-in-out infinite; }
+.fuel-level { transition: transform 1.4s cubic-bezier(0.22, 1, 0.36, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .fuel-wave, .fuel-wave-slow, .fuel-glint { animation: none; }
+  .fuel-level { transition: none; }
+}

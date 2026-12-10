@@ -9,6 +9,7 @@ use App\Models\FuelMovementOverride;
 use App\Models\FuelTank;
 use App\Models\FuelVehicle;
 use App\Services\AuditLogger;
+use App\Services\FuelSerieChain;
 use App\Services\FuelConsumptionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -54,8 +55,9 @@ class FuelMovementController extends Controller
         $this->ensureEditable($request, $fuelMovement);
         $data = $this->withLinkedFields($fuelMovement, $this->validated($request));
         $old = $fuelMovement->only(array_keys($data));
+        $oldEnd = $fuelMovement->serie_end === null ? null : (float) $fuelMovement->serie_end;
 
-        DB::transaction(function () use ($request, $fuelMovement, $data) {
+        $chain = DB::transaction(function () use ($request, $fuelMovement, $data, $oldEnd) {
             if ($fuelMovement->origin !== 'import') {
                 // A hand-added row can also move to another citerne of the same site.
                 $tank = FuelTank::findOrFail($request->input('fuel_tank_id', $fuelMovement->fuel_tank_id));
@@ -63,17 +65,20 @@ class FuelMovementController extends Controller
                 $site = $tank->lineSite($data['vehicle_code'] ?? $fuelMovement->vehicle_code);
                 $fuelMovement->update($data + ['fuel_tank_id' => $tank->id, 'site_id' => $site]);
 
-                return;
+                // The bons served after it follow its new série fin (FuelSerieChain).
+                return FuelSerieChain::propagate($fuelMovement->fresh(), $oldEnd);
             }
 
             $this->remember($request, $fuelMovement, 'update', $data);
             $fuelMovement->update($data + ['edited' => true]);
+
+            return FuelSerieChain::propagate($fuelMovement->fresh(), $oldEnd);
         });
 
         $this->consumption->recalculate();
         AuditLogger::log('fuel.movement_updated', "Sortie {$fuelMovement->vehicle_code} du {$fuelMovement->date->format('d/m/Y')} modifiée depuis le Global", $fuelMovement->site_id, $fuelMovement, $old, $data);
 
-        return response()->json($fuelMovement->fresh());
+        return response()->json($fuelMovement->fresh()->toArray() + ['chain' => $chain]);
     }
 
     public function destroy(Request $request, FuelMovement $fuelMovement)

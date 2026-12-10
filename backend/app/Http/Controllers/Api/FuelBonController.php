@@ -11,6 +11,7 @@ use App\Models\FuelTank;
 use App\Models\FuelVehicle;
 use App\Models\Site;
 use App\Services\AuditLogger;
+use App\Services\FuelSerieChain;
 use App\Services\FuelConsumptionService;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -196,19 +197,24 @@ class FuelBonController extends Controller
             $data['vehicle_code'] = $this->knownVehicleCode($request, $data['vehicle_code']);
         }
         $old = $fuelMovement->only(array_keys($data));
+        $oldEnd = $fuelMovement->serie_end === null ? null : (float) $fuelMovement->serie_end;
 
-        DB::transaction(function () use ($request, $fuelMovement, $data, $tank) {
+        $chain = DB::transaction(function () use ($request, $fuelMovement, $data, $tank, $oldEnd) {
             if ($data['vehicle_code'] !== $fuelMovement->vehicle_code) {
                 $this->addUnknownVehicle($request, $tank, $data['vehicle_code']);
             }
             $fuelMovement->update($data + ['site_id' => $tank->lineSite($data['vehicle_code'])]);
             $this->storeFiles($request, $fuelMovement);
+
+            // The bons served after it follow its new série fin (FuelSerieChain).
+            return FuelSerieChain::propagate($fuelMovement->fresh(), $oldEnd);
         });
 
         $this->consumption->recalculate();
-        AuditLogger::log('bon.updated', "Bon n° {$fuelMovement->bon_number} ({$fuelMovement->vehicle_code}) du {$fuelMovement->date->format('d/m/Y')} modifié ({$tank->name})", $fuelMovement->site_id, $fuelMovement, $old, $data);
+        AuditLogger::log('bon.updated', "Bon n° {$fuelMovement->bon_number} ({$fuelMovement->vehicle_code}) du {$fuelMovement->date->format('d/m/Y')} modifié ({$tank->name})"
+            .($chain['count'] ? " — séries des {$chain['count']} bon(s) suivant(s) recalées" : ''), $fuelMovement->site_id, $fuelMovement, $old, $data);
 
-        return response()->json($this->present($fuelMovement->fresh()) + ['warning' => $warning]);
+        return response()->json($this->present($fuelMovement->fresh()) + ['warning' => $warning, 'chain' => $chain]);
     }
 
     public function destroy(Request $request, FuelMovement $fuelMovement)
