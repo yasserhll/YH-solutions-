@@ -789,8 +789,12 @@ export interface FuelGlobalSummary {
   litres_in: number;
   refuels: number;
   vehicles: number;
-  avg_l_100km: number | null;
-  avg_l_h: number | null;
+  /** Typical consumption (median of the lines): camions D… in their unit, engins E… in L/h. */
+  avg_trucks: number | null;
+  avg_trucks_unit: FuelUnit;
+  avg_engines: number | null;
+  measured_trucks: number;
+  measured_engines: number;
   transfers: { litres: number; count: number };
   anomalies: { negative: number; no_counter: number; unknown: number };
   date_from: string | null;

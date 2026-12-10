@@ -136,7 +136,6 @@ class FuelGlobalController extends Controller
         $base = fn () => $this->globalQuery($request, false)->reorder()->whereRaw('NOT '.self::TRANSFER_SQL);
         $transfers = $this->globalQuery($request, false)->reorder()->whereRaw(self::TRANSFER_SQL)
             ->select(DB::raw('COALESCE(SUM(fuel_movements.quantity), 0) as litres'), DB::raw('COUNT(*) as n'))->first();
-        $isKm = FuelVehicle::KM_SQL;
 
         $totals = $base()->select([
             DB::raw('COALESCE(SUM(fuel_movements.quantity), 0) as litres'),
@@ -145,10 +144,6 @@ class FuelGlobalController extends Controller
             DB::raw('SUM(fuel_movements.distance < 0) as negative'),
             DB::raw('SUM(fuel_movements.odometer IS NULL) as no_counter'),
             DB::raw('SUM(fuel_movements.vehicle_code IS NOT NULL AND v.id IS NULL) as unknown'),
-            DB::raw("SUM(CASE WHEN fuel_movements.distance > 0 AND {$isKm} THEN fuel_movements.quantity END) as km_litres"),
-            DB::raw("SUM(CASE WHEN fuel_movements.distance > 0 AND {$isKm} THEN fuel_movements.distance END) as km_distance"),
-            DB::raw("SUM(CASE WHEN fuel_movements.distance > 0 AND NOT ({$isKm}) THEN fuel_movements.quantity END) as h_litres"),
-            DB::raw("SUM(CASE WHEN fuel_movements.distance > 0 AND NOT ({$isKm}) THEN fuel_movements.distance END) as h_hours"),
             DB::raw('MIN(fuel_movements.date) as date_from'),
             DB::raw('MAX(fuel_movements.date) as date_to'),
         ])->first();
@@ -173,6 +168,30 @@ class FuelGlobalController extends Controller
         ])->groupBy('fuel_movements.date')->orderBy('fuel_movements.date')->get()
             ->map(fn ($r) => ['date' => $r->date->toDateString(), 'litres' => (float) $r->litres, 'refuels' => (int) $r->refuels]);
 
+        // Typical consumption = the MEDIAN of the lines' own consumption (user's
+        // rule, 2026-12-10). A plain litres ÷ parcours over the period was
+        // swallowed by counter errors (one 260 000 h jump turned Louta's
+        // camions into 1,94 instead of ~12 L/h): the median ignores them.
+        $measured = $base()->where('fuel_movements.distance', '>', 0)->whereNotNull('fuel_movements.consumption')
+            ->toBase()->get(['fuel_movements.vehicle_code', 'fuel_movements.consumption', 'v.unit as vehicle_unit', 's.truck_unit as site_truck_unit', 'v.brand as vehicle_brand']);
+        $byCode = [];
+        $classes = ['D' => [], 'E' => []];
+        $truckUnits = [];
+        $unitOf = [];
+        foreach ($measured as $m) {
+            $code = (string) $m->vehicle_code;
+            $byCode[$code][] = (float) $m->consumption;
+            $class = strtoupper(substr($code, 0, 1));
+            if (isset($classes[$class]) && preg_match('/^[DE]\d/i', $code)) {
+                $classes[$class][] = (float) $m->consumption;
+                if ($class === 'D') {
+                    $u = $unitOf[$code] ??= FuelVehicle::unitFor($code, $m->vehicle_unit, $m->site_truck_unit, $m->vehicle_brand);
+                    $truckUnits[$u] = ($truckUnits[$u] ?? 0) + 1;
+                }
+            }
+        }
+        arsort($truckUnits);
+
         $topVehicles = $base()->whereNotNull('fuel_movements.vehicle_code')->select([
             DB::raw('fuel_movements.vehicle_code as code'),
             DB::raw('MAX(v.matricule) as matricule'),
@@ -181,12 +200,10 @@ class FuelGlobalController extends Controller
             DB::raw('MAX(v.brand) as vehicle_brand'),
             DB::raw('SUM(fuel_movements.quantity) as litres'),
             DB::raw('COUNT(*) as refuels'),
-            DB::raw('SUM(CASE WHEN fuel_movements.distance > 0 THEN fuel_movements.quantity END) as litres_measured'),
-            DB::raw('SUM(CASE WHEN fuel_movements.distance > 0 THEN fuel_movements.distance END) as distance'),
         ])->groupBy('fuel_movements.vehicle_code')->orderByDesc('litres')->limit(10)->get()
-            ->map(function ($r) {
+            ->map(function ($r) use ($byCode) {
                 $unit = FuelVehicle::unitFor($r->code, $r->vehicle_unit, $r->site_truck_unit, $r->vehicle_brand);
-                $avg = $r->distance > 0 ? $r->litres_measured / $r->distance * ($unit === 'km' ? 100 : 1) : null;
+                $avg = self::median($byCode[$r->code] ?? []);
 
                 return ['code' => $r->code, 'matricule' => $r->matricule, 'litres' => (float) $r->litres, 'refuels' => (int) $r->refuels, 'unit' => $unit, 'avg_consumption' => $avg !== null ? round($avg, 2) : null];
             });
@@ -202,8 +219,12 @@ class FuelGlobalController extends Controller
             'litres_in' => (float) $entries->sum('quantity'),
             'refuels' => (int) $totals->refuels,
             'vehicles' => (int) $totals->vehicles,
-            'avg_l_100km' => $totals->km_distance > 0 ? round($totals->km_litres / $totals->km_distance * 100, 2) : null,
-            'avg_l_h' => $totals->h_hours > 0 ? round($totals->h_litres / $totals->h_hours, 2) : null,
+            // Camions (D…) in their site's / brand's unit, engins (E…) always L/h.
+            'avg_trucks' => ($t = self::median($classes['D'])) !== null ? round($t, 2) : null,
+            'avg_trucks_unit' => array_key_first($truckUnits) ?? 'h',
+            'avg_engines' => ($e = self::median($classes['E'])) !== null ? round($e, 2) : null,
+            'measured_trucks' => count($classes['D']),
+            'measured_engines' => count($classes['E']),
             'transfers' => ['litres' => (float) $transfers->litres, 'count' => (int) $transfers->n],
             'anomalies' => ['negative' => (int) $totals->negative, 'no_counter' => (int) $totals->no_counter, 'unknown' => (int) $totals->unknown],
             'date_from' => $totals->date_from,
@@ -212,5 +233,18 @@ class FuelGlobalController extends Controller
             'top_vehicles' => $topVehicles,
             'by_tank' => $byTank,
         ];
+    }
+
+    /** @param  array<int, float>  $values */
+    protected static function median(array $values): ?float
+    {
+        if ($values === []) {
+            return null;
+        }
+        sort($values);
+        $n = count($values);
+        $mid = intdiv($n, 2);
+
+        return $n % 2 ? $values[$mid] : ($values[$mid - 1] + $values[$mid]) / 2;
     }
 }

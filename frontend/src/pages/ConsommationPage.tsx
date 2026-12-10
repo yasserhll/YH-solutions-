@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import clsx from 'clsx';
@@ -35,7 +35,7 @@ import {
   ReceiptText,
   Camera,
 } from 'lucide-react';
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
 import { api, apiErrorMessage, downloadFile, uploadErrorMessage } from '../api/client';
 import { useSiteParams } from '../hooks/useSiteParams';
 import { useSelectableSites } from '../hooks/useReferenceData';
@@ -83,8 +83,6 @@ const unitLabel = (u: FuelUnit) => (u === 'km' ? 'L/100km' : 'L/h');
 const brandLabels: Record<FuelBrand, string> = { sinotruk: 'Sinotruk', man: 'MAN', renault: 'Renault' };
 /** Same as FuelVehicle::BRAND_UNITS on the server. */
 const brandUnits: Record<FuelBrand, FuelUnit> = { sinotruk: 'h', man: 'km', renault: 'km' };
-
-const CHART_COLORS = ['#f97316', '#3b82f6', '#22c55e', '#a855f7', '#f59e0b', '#ef4444', '#14b8a6', '#64748b'];
 
 const card = 'rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900';
 const inputClass =
@@ -238,24 +236,6 @@ function ChartTooltip({ active, payload, label, suffix = ' L', labelFormatter }:
 // ---------------------------------------------------------------- Global
 
 type Anomaly = '' | 'negative' | 'no_counter' | 'unknown' | 'transfer';
-type Granularity = 'jour' | 'semaine' | 'mois';
-
-function bucketKey(date: string, g: Granularity) {
-  if (g === 'mois') return date.slice(0, 7);
-  if (g === 'semaine') {
-    const d = new Date(date + 'T00:00:00');
-    d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // Monday
-    return d.toISOString().slice(0, 10);
-  }
-  return date;
-}
-
-function bucketLabel(key: string, g: Granularity) {
-  if (g === 'mois') return new Date(key + '-01T00:00:00').toLocaleDateString('fr-FR', { month: 'short', year: '2-digit' });
-  if (g === 'semaine') return 'Sem. ' + shortDate(key);
-  return shortDate(key);
-}
-
 function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void }) {
   const { siteId, siteFilter, ready, sitePicker } = useFuelSite('Global du site :');
   // Deep links (the Gasoil dashboard): ?du=&au=&q=&anomaly=&citerne= pre-fill the filters.
@@ -267,7 +247,6 @@ function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void 
   const search = useDebounced(searchInput);
   const [anomaly, setAnomaly] = useState<Anomaly>(() => (urlParams.get('anomaly') ?? '') as Anomaly);
   const [page, setPage] = useState(1);
-  const [granularity, setGranularity] = useState<Granularity>('jour');
   const [exporting, setExporting] = useState(false);
   const [editingRow, setEditingRow] = useState<FuelGlobalRow | 'new' | null>(null);
   const [deletingRow, setDeletingRow] = useState<FuelGlobalRow | null>(null);
@@ -310,16 +289,6 @@ function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void 
   });
 
   const summary = data?.summary;
-
-  const series = useMemo(() => {
-    if (!summary) return [];
-    const map = new Map<string, number>();
-    for (const d of summary.daily) {
-      const key = bucketKey(d.date, granularity);
-      map.set(key, (map.get(key) ?? 0) + d.litres);
-    }
-    return [...map.entries()].map(([key, value]) => ({ key, label: bucketLabel(key, granularity), litres: Math.round(value) }));
-  }, [summary, granularity]);
 
   async function exportExcel() {
     setExporting(true);
@@ -416,16 +385,16 @@ function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void 
             <StatCard label="Véhicules & engins" value={intFmt.format(summary.vehicles)} hint="servis sur la période" icon={Truck} gradient="bg-linear-to-br from-blue-500 to-indigo-500" delay={60} />
             <StatCard
               label="Moy. camions"
-              value={summary.avg_l_100km !== null ? decFmt.format(summary.avg_l_100km) : '—'}
-              hint="L / 100 km (parcours mesurés)"
+              value={summary.avg_trucks !== null ? decFmt.format(summary.avg_trucks) : '—'}
+              hint={`${unitLabel(summary.avg_trucks_unit)} · consommation typique (médiane) de ${intFmt.format(summary.measured_trucks)} pleins`}
               icon={Gauge}
               gradient="bg-linear-to-br from-emerald-500 to-teal-500"
               delay={120}
             />
             <StatCard
               label="Moy. engins"
-              value={summary.avg_l_h !== null ? decFmt.format(summary.avg_l_h) : '—'}
-              hint="L / heure moteur"
+              value={summary.avg_engines !== null ? decFmt.format(summary.avg_engines) : '—'}
+              hint={`L/h · consommation typique (médiane) de ${intFmt.format(summary.measured_engines)} pleins`}
               icon={Timer}
               gradient="bg-linear-to-br from-purple-500 to-fuchsia-500"
               delay={180}
@@ -459,120 +428,6 @@ function GlobalTab({ onAddMatricule }: { onAddMatricule: (code: string) => void 
             ))}
           </div>
 
-          {/* Charts */}
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-            <Panel
-              title="Litres distribués"
-              icon={Droplets}
-              className="xl:col-span-2"
-              actions={
-                <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs dark:bg-slate-800">
-                  {(['jour', 'semaine', 'mois'] as Granularity[]).map((g) => (
-                    <button
-                      key={g}
-                      onClick={() => setGranularity(g)}
-                      className={clsx(
-                        'rounded-md px-2.5 py-1 font-medium capitalize transition-colors',
-                        granularity === g ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400',
-                      )}
-                    >
-                      {g}
-                    </button>
-                  ))}
-                </div>
-              }
-            >
-              <div className="h-72 p-3">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={series} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="fuelArea" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#f97316" stopOpacity={0.45} />
-                        <stop offset="100%" stopColor="#f97316" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-slate-100 dark:text-slate-800" vertical={false} />
-                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} minTickGap={24} />
-                    <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} tickFormatter={(v: number) => compactFmt.format(v)} width={44} />
-                    <Tooltip content={<ChartTooltip />} />
-                    <Area type="monotone" dataKey="litres" stroke="#f97316" strokeWidth={2.5} fill="url(#fuelArea)" animationDuration={700} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </Panel>
-
-            <Panel title="Répartition par citerne" icon={Container}>
-              <div className="flex h-72 flex-col p-3">
-                <div className="min-h-0 flex-1">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie data={summary.by_tank} dataKey="litres" nameKey="name" innerRadius="58%" outerRadius="88%" paddingAngle={2} stroke="none" animationDuration={700}>
-                        {summary.by_tank.map((t, i) => (
-                          <Cell key={t.id} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip content={<ChartTooltip />} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-                <div className="mt-2 space-y-1">
-                  {summary.by_tank.map((t, i) => (
-                    <div key={t.id} className="flex items-center gap-2 text-xs">
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: CHART_COLORS[i % CHART_COLORS.length] }} />
-                      <span className="flex-1 truncate text-slate-600 dark:text-slate-300">{t.name}</span>
-                      <span className="font-medium tabular-nums text-slate-900 dark:text-slate-100">{compactFmt.format(t.litres)} L</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </Panel>
-          </div>
-
-          <Panel title="Top 10 consommateurs" icon={Truck}>
-            <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-2">
-              <div className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={summary.top_vehicles} layout="vertical" margin={{ left: 10, right: 16 }}>
-                    <XAxis type="number" hide />
-                    <YAxis type="category" dataKey="code" tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} width={70} />
-                    <Tooltip content={<ChartTooltip />} cursor={{ fill: 'rgba(148,163,184,0.12)' }} />
-                    <Bar dataKey="litres" radius={[0, 6, 6, 0]} animationDuration={700}>
-                      {summary.top_vehicles.map((v, i) => (
-                        <Cell key={v.code} fill={i === 0 ? '#f97316' : i < 3 ? '#fb923c' : '#fdba74'} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {summary.top_vehicles.map((v, i) => (
-                  <button
-                    key={v.code}
-                    onClick={() => setSearchInput(v.code)}
-                    className="flex w-full items-center gap-3 py-2 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                    title="Filtrer le tableau sur ce code"
-                  >
-                    <span className={clsx('flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold', i < 3 ? 'bg-orange-500 text-white' : 'bg-slate-100 text-slate-500 dark:bg-slate-800')}>{i + 1}</span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <CodeChip code={v.code} />
-                        <span className="truncate text-sm text-slate-700 dark:text-slate-300">{v.matricule ?? <span className="italic text-slate-400">sans matricule</span>}</span>
-                      </div>
-                      <div className="text-xs text-slate-400">{pleins(v.refuels)}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">{litres(v.litres)}</div>
-                      {v.avg_consumption !== null && (
-                        <div className="text-xs tabular-nums text-slate-400">
-                          {decFmt.format(v.avg_consumption)} {unitLabel(v.unit)}
-                        </div>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </Panel>
         </>
       )}
 
