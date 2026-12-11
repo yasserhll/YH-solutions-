@@ -135,11 +135,14 @@ class FuelBonController extends Controller
             });
 
         // A MOBILE citerne can also fill a FIXED one (user's rule, 2026-12-11):
-        // the fixed citernes of its sites are offered like vehicles, code =
+        // EVERY fixed citerne, whatever its site (a mobile of Louta may fill
+        // Ben Guerir's), its own sites' first; offered like vehicles, code =
         // FuelTank::transferCode() ("CITERNE LOUTA 1"), shown in blue.
         if ($tank->mobileNumber() !== null) {
-            $fixed = FuelTank::forSites($tank->siteIds())->where('id', '<>', $tank->id)->orderBy('name')->get()
+            $own = $tank->siteIds();
+            $fixed = FuelTank::where('id', '<>', $tank->id)->orderBy('name')->get()
                 ->filter(fn (FuelTank $t) => $t->mobileNumber() === null)
+                ->sortBy(fn (FuelTank $t) => [array_intersect($t->siteIds(), $own) ? 0 : 1, $sites[$t->site_id] ?? '', $t->name])
                 ->map(fn (FuelTank $t) => [
                     'id' => -$t->id,
                     'code' => $t->transferCode(),
