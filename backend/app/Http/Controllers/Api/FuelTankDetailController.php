@@ -253,12 +253,7 @@ class FuelTankDetailController extends Controller
             ->selectRaw($this->sortSerieSql('fm'), [$tank->id])
             ->where('fm.fuel_tank_id', $tank->id);
 
-        $number = $this->tankNumber($tank);
-        if ($number === null) {
-            return $own;
-        }
-
-        $ids = $this->incomingTransferIds($tank, $number);
+        $ids = $this->incomingTransferIds($tank, $this->tankNumber($tank));
         if ($ids === []) {
             return $own;
         }
@@ -286,23 +281,41 @@ class FuelTankDetailController extends Controller
      *
      * @return array<int, int>
      */
-    protected function incomingTransferIds(FuelTank $tank, string $number): array
+    protected function incomingTransferIds(FuelTank $tank, ?string $number): array
     {
         if (isset($this->incomingCache[$tank->id])) {
             return $this->incomingCache[$tank->id];
         }
 
-        $tankTypes = "'".implode("', '", FuelVehicle::TANK_TYPES)."'";
-        $transfers = DB::table('fuel_movements as x')
-            ->leftJoin('fuel_vehicles as vx', 'vx.code', '=', 'x.vehicle_code')
-            ->where('x.type', 'exit')
-            ->where('x.fuel_tank_id', '<>', $tank->id)
-            ->where('x.vehicle_code', 'like', '%'.$number.'%')
-            ->whereRaw("(x.vehicle_code LIKE 'CIT%' OR UPPER(TRIM(COALESCE(vx.type, ''))) IN ($tankTypes))")
-            ->orderBy('x.date')->orderBy('x.id')
-            ->get(['x.id', 'x.date', 'x.quantity', 'x.vehicle_code'])
-            // The code's number must be exactly this citerne's (CIT857512 is not CIT85751).
-            ->filter(fn ($r) => preg_match('/\d{5,}/', (string) $r->vehicle_code, $m) && $m[0] === $number);
+        if ($number !== null) {
+            // A MOBILE citerne: transfers whose code carries its plate number.
+            $tankTypes = "'".implode("', '", FuelVehicle::TANK_TYPES)."'";
+            $transfers = DB::table('fuel_movements as x')
+                ->leftJoin('fuel_vehicles as vx', 'vx.code', '=', 'x.vehicle_code')
+                ->where('x.type', 'exit')
+                ->where('x.fuel_tank_id', '<>', $tank->id)
+                ->where('x.vehicle_code', 'like', '%'.$number.'%')
+                ->whereRaw("(x.vehicle_code LIKE 'CIT%' OR UPPER(TRIM(COALESCE(vx.type, ''))) IN ($tankTypes))")
+                ->orderBy('x.date')->orderBy('x.id')
+                ->get(['x.id', 'x.date', 'x.quantity', 'x.vehicle_code'])
+                // The code's number must be exactly this citerne's (CIT857512 is not CIT85751).
+                ->filter(fn ($r) => preg_match('/\d{5,}/', (string) $r->vehicle_code, $m) && $m[0] === $number);
+        } else {
+            // A FIXED citerne (user's rule, 2026-12-11): what a mobile citerne
+            // poured into it — a "CIT…" code naming it (FuelTank::transferCode).
+            $key = FuelTank::transferKey($tank->name);
+            if ($key === '') {
+                return $this->incomingCache[$tank->id] = [];
+            }
+            $norm = "UPPER(REPLACE(REPLACE(REPLACE(REPLACE(x.vehicle_code, ' ', ''), '-', ''), '_', ''), '.', ''))";
+            $transfers = DB::table('fuel_movements as x')
+                ->where('x.type', 'exit')
+                ->where('x.fuel_tank_id', '<>', $tank->id)
+                ->where('x.vehicle_code', 'like', 'CIT%')
+                ->whereRaw("$norm IN (?, ?)", ['CITERNE'.$key, 'CIT'.$key])
+                ->orderBy('x.date')->orderBy('x.id')
+                ->get(['x.id', 'x.date', 'x.quantity', 'x.vehicle_code']);
+        }
 
         $sheetEntries = DB::table('fuel_movements')
             ->where('fuel_tank_id', $tank->id)->where('type', 'entry')->where('origin', 'import')

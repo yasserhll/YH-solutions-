@@ -1220,7 +1220,10 @@ function BonForm({
               <div className={clsx('rounded-2xl border-2 p-3', isTank(vehicle.type, vehicle.code) ? 'border-blue-400 bg-blue-50 dark:border-blue-500/50 dark:bg-blue-500/10' : 'border-emerald-300 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10')}>
               {isTank(vehicle.type, vehicle.code) && (
                 <div className="mb-2 flex items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-sm font-bold text-white">
-                  <Container size={18} /> CITERNE DE GASOIL — ce n'est pas un camion : ce plein est un transfert
+                  <Container size={18} className="shrink-0" />
+                  {vehicle.fixed_tank_id
+                    ? `CITERNE FIXE — transfert : ${tank.name} verse ce gasoil dans ${vehicle.fleet_code ?? vehicle.code}`
+                    : "CITERNE DE GASOIL — ce n'est pas un camion : ce plein est un transfert"}
                 </div>
               )}
               <div className="flex items-center gap-3">
@@ -1323,7 +1326,7 @@ function BonForm({
                         {isTank(v.type, v.code) && <Container size={20} className="shrink-0 text-blue-600 dark:text-blue-400" />}
                         <span className={clsx('text-lg font-bold', isTank(v.type, v.code) ? 'text-blue-700 dark:text-blue-300' : 'text-slate-900 dark:text-slate-100')}>{parcOf(v)}</span>
                         <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-500">{v.matricule}</span>
-                        {isTank(v.type, v.code) && <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-bold text-white">CITERNE</span>}
+                        {isTank(v.type, v.code) && <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-bold text-white">{v.fixed_tank_id ? 'CITERNE FIXE' : 'CITERNE'}</span>}
                         <span className="text-xs text-slate-400">{v.site_name ?? ''}</span>
                       </button>
                     ))}

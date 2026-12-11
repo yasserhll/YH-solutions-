@@ -134,7 +134,29 @@ class FuelBonController extends Controller
                 ];
             });
 
-        return response()->json($vehicles);
+        // A MOBILE citerne can also fill a FIXED one (user's rule, 2026-12-11):
+        // the fixed citernes of its sites are offered like vehicles, code =
+        // FuelTank::transferCode() ("CITERNE LOUTA 1"), shown in blue.
+        if ($tank->mobileNumber() !== null) {
+            $fixed = FuelTank::forSites($tank->siteIds())->where('id', '<>', $tank->id)->orderBy('name')->get()
+                ->filter(fn (FuelTank $t) => $t->mobileNumber() === null)
+                ->map(fn (FuelTank $t) => [
+                    'id' => -$t->id,
+                    'code' => $t->transferCode(),
+                    'fleet_code' => $t->name,
+                    'matricule' => null,
+                    'type' => 'CITERNE FIXE',
+                    'status' => 'en_service',
+                    'site_id' => $t->site_id,
+                    'site_name' => $sites[$t->site_id] ?? null,
+                    'driver_1' => null,
+                    'driver_2' => null,
+                    'fixed_tank_id' => $t->id,
+                ]);
+            $vehicles = $vehicles->concat($fixed->values());
+        }
+
+        return response()->json($vehicles->values());
     }
 
     /** The vehicle's last refuel on this site (to check the compteur being typed). */
@@ -276,6 +298,10 @@ class FuelBonController extends Controller
         if ($vehicle) {
             return $vehicle->code;
         }
+        // A fixed citerne filled by a mobile one, however its name was typed.
+        if ($fixed = FuelTank::fixedForCode($code)) {
+            return $fixed->transferCode();
+        }
         // Never refuse a bon over its vehicle (user's rule, 2026-12-01: a bon is
         // always saved, online or replayed offline). The form already asks the
         // plate of an unknown code; here a plate that belongs to a vehicle
@@ -294,7 +320,7 @@ class FuelBonController extends Controller
     protected function addUnknownVehicle(Request $request, FuelTank $tank, string $code): void
     {
         $plate = $this->typedPlate($request);
-        if ($plate === null || $this->vehicleByCode($code)) {
+        if ($plate === null || $this->vehicleByCode($code) || FuelTank::fixedForCode($code)) {
             return;
         }
         $plate = mb_substr($plate, 0, 120);

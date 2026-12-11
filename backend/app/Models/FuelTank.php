@@ -130,6 +130,46 @@ class FuelTank extends Model
         return count($mine) === 1 ? $mine[0] : (int) $this->site_id;
     }
 
+    /** The plate number in a mobile citerne's name ("85751A55" → 85751), null for a fixed citerne. */
+    public function mobileNumber(): ?string
+    {
+        return preg_match('/\d{5,}/', (string) $this->name, $m) ? $m[0] : null;
+    }
+
+    /**
+     * The code a bon of a MOBILE citerne uses to fill this FIXED citerne
+     * (user's rule, 2026-12-11): its name, starting with "CIT" so the Global
+     * counts it as a transfer — "Citerne LOUTA 1" → "CITERNE LOUTA 1",
+     * "BO 1" → "CIT BO 1". Détail citernes adds it as an ENTREE of this citerne.
+     */
+    public function transferCode(): string
+    {
+        $name = (string) FuelVehicle::normalizeCode($this->name);
+
+        return str_starts_with($name, 'CIT') ? $name : 'CIT '.$name;
+    }
+
+    /** "Citerne LOUTA 1", "CITERNE LOUTA 1", "CIT LOUTA-1" → "LOUTA1": what a transfer code and a fixed citerne's name are compared on. */
+    public static function transferKey(?string $value): string
+    {
+        $key = preg_replace('/[^A-Z0-9]/', '', strtoupper((string) $value));
+
+        return (string) preg_replace('/^(CITERNE|CIT)/', '', $key);
+    }
+
+    /** The fixed citerne a "CIT…" code fills, if any (mobile citernes are matched on their plate number instead). */
+    public static function fixedForCode(?string $code): ?self
+    {
+        $code = strtoupper(trim((string) $code));
+        $key = self::transferKey($code);
+        if (! str_starts_with($code, 'CIT') || $key === '' || preg_match('/\d{5,}/', $key)) {
+            return null;
+        }
+
+        return self::query()->orderBy('id')->get(['id', 'name', 'site_id'])
+            ->first(fn (self $t) => $t->mobileNumber() === null && self::transferKey($t->name) === $key);
+    }
+
     public static function normalizeName(?string $name): string
     {
         return mb_strtoupper(preg_replace('/\s+/u', ' ', trim((string) $name)));

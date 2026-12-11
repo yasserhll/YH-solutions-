@@ -905,6 +905,8 @@ export interface BonVehicle {
   site_name: string | null;
   driver_1: string | null;
   driver_2: string | null;
+  /** A FIXED citerne offered when the bon's citerne is a mobile one (transfer into it). */
+  fixed_tank_id?: number;
 }
 
 export interface BonAttachment {
